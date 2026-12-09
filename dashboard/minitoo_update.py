@@ -287,12 +287,13 @@ set "OLD=%OLD%"
 :wait
 "%SystemRoot%\\System32\\tasklist.exe" /FI "PID eq %WAITPID%" /NH 2>nul | "%SystemRoot%\\System32\\find.exe" "%WAITPID%" >nul
 if not errorlevel 1 (
-  "%SystemRoot%\\System32\\timeout.exe" /t 1 /nobreak >nul
+  "%SystemRoot%\\System32\\ping.exe" -n 2 127.0.0.1 >nul 2>&1
   goto wait
 )
 move /y "%NEW%" "%OLD%" >nul 2>&1
 if errorlevel 1 (
   echo failed to replace %OLD% > "update-failed.txt"
+  start "" "%OLD%"
   exit /b 1
 )
 start "" "%OLD%"
