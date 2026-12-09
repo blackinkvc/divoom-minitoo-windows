@@ -1,0 +1,382 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Divoom MiniToo · Windows 副屏看板</title>
+<meta name="description" content="把 Divoom MiniToo（160×128 蓝牙小屏）当 Windows 副屏用：CPU/内存/磁盘、时钟、价格牌、Token 单价、屏幕直投，还能用机身摇杆切卡片。免装 Python。">
+<meta property="og:title" content="Divoom MiniToo · Windows 副屏看板">
+<meta property="og:description" content="160×128 蓝牙小屏当 Windows 副屏：六种卡片、摇杆切换、屏幕直投、一键更新。免装 Python。">
+<meta property="og:type" content="website">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230b0d10'/%3E%3Ctext x='16' y='23' font-size='17' text-anchor='middle' fill='%232fe07a' font-family='monospace'%3E9%3C/text%3E%3C/svg%3E">
+<style>
+  :root{
+    --bg:#0b0d10; --bg2:#11141a; --panel:#14181f; --panel2:#1a1f28;
+    --line:#242b36; --fg:#eef2f7; --sub:#93a0b3; --dim:#65707f;
+    --green:#2fe07a; --blue:#3ba7ff; --amber:#ffb547; --red:#ff5f56;
+    --mono:ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,"Liberation Mono",monospace;
+    --sans:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
+  }
+  *{box-sizing:border-box}
+  html{scroll-behavior:smooth}
+  body{margin:0;background:var(--bg);color:var(--fg);font-family:var(--sans);
+    font-size:16px;line-height:1.65;-webkit-font-smoothing:antialiased;overflow-x:hidden}
+  a{color:inherit;text-decoration:none}
+  .wrap{max-width:1080px;margin:0 auto;padding:0 22px}
+  .mono{font-family:var(--mono)}
+
+  /* 顶栏 */
+  header{position:sticky;top:0;z-index:20;background:#0b0d10;border-bottom:1px solid var(--line)}
+  .nav{display:flex;align-items:center;gap:18px;height:58px}
+  .brand{display:flex;align-items:center;gap:10px;font-weight:700;letter-spacing:.2px}
+  .brand i{width:26px;height:26px;border-radius:7px;background:linear-gradient(160deg,#1b2129,#0e1116);
+    border:1px solid var(--line);display:grid;place-items:center;font-style:normal;
+    font-family:var(--mono);font-size:13px;color:var(--green)}
+  .nav .sp{flex:1}
+  .nav a.lnk{color:var(--sub);font-size:14px}
+  .nav a.lnk:hover{color:var(--fg)}
+  .ghost{border:1px solid var(--line);border-radius:9px;padding:6px 12px;font-size:13.5px;color:var(--sub)}
+  .ghost:hover{border-color:#3a4553;color:var(--fg)}
+  @media(max-width:720px){.nav a.lnk{display:none}}
+
+  /* 首屏 */
+  .hero{padding:56px 0 10px;position:relative}
+  .hero:before{content:"";position:absolute;top:-140px;left:50%;transform:translateX(-50%);
+    width:100vw;height:460px;pointer-events:none;
+    background:radial-gradient(680px 320px at 26% 30%,rgba(47,224,122,.13),transparent 70%),
+               radial-gradient(640px 320px at 76% 10%,rgba(59,167,255,.12),transparent 72%)}
+  .tag{display:inline-flex;align-items:center;gap:8px;font-size:12.5px;color:var(--sub);
+    border:1px solid var(--line);border-radius:100px;padding:4px 12px;background:rgba(20,24,31,.7)}
+  .tag b{color:var(--green);font-weight:600}
+  h1{font-size:clamp(30px,5.4vw,46px);line-height:1.16;margin:18px 0 14px;letter-spacing:-.5px}
+  h1 span{background:linear-gradient(100deg,#2fe07a,#3ba7ff);-webkit-background-clip:text;background-clip:text;color:transparent}
+  .lede{color:var(--sub);font-size:17px;max-width:640px;margin:0 0 28px}
+  .cta{display:flex;flex-wrap:wrap;gap:12px;align-items:center}
+  .btn{display:inline-flex;align-items:center;gap:9px;border-radius:11px;padding:13px 20px;
+    font-size:15.5px;font-weight:650;border:1px solid transparent;transition:.16s;white-space:nowrap}
+  .btn-main{background:linear-gradient(180deg,#37e884,#22c968);color:#04160c;
+    box-shadow:0 10px 26px -12px rgba(47,224,122,.75)}
+  .btn-main:hover{transform:translateY(-1px);box-shadow:0 14px 30px -12px rgba(47,224,122,.9)}
+  .btn-sub{background:var(--panel);border-color:var(--line);color:var(--fg)}
+  .btn-sub:hover{border-color:#3a4553;background:var(--panel2)}
+  .meta{display:flex;flex-wrap:wrap;gap:16px;color:var(--dim);font-size:13px;margin-top:16px}
+  .meta span{display:inline-flex;align-items:center;gap:6px}
+  .dot{width:6px;height:6px;border-radius:50%;background:var(--green)}
+
+  /* 设备卡片 */
+  .device{margin:44px 0 8px;border:1px solid var(--line);border-radius:16px;background:
+    linear-gradient(180deg,#12161c,#0e1116);padding:14px}
+  .grid6{display:grid;grid-template-columns:repeat(3,1fr);gap:14px}
+  @media(max-width:640px){.grid6{grid-template-columns:repeat(2,1fr);gap:10px}}
+  .card{margin:0;border-radius:10px;overflow:hidden;border:1px solid #212834;background:#0a0c0f}
+  .card img{display:block;width:100%;height:auto;image-rendering:pixelated}
+  .card figcaption{padding:7px 10px 8px;font-size:12px;color:#8d9aac;
+    border-top:1px solid #1b212a;background:#0d1116;white-space:nowrap;
+    overflow:hidden;text-overflow:ellipsis}
+  .card figcaption b{font-weight:650;color:#dfe7f0}
+
+  /* 段落 */
+  section{padding:64px 0}
+  .eyebrow{color:var(--green);font-size:12.5px;letter-spacing:2px;text-transform:uppercase;font-weight:700}
+  h2{font-size:clamp(22px,3.2vw,30px);margin:8px 0 10px;letter-spacing:-.3px}
+  .sec-lede{color:var(--sub);max-width:660px;margin:0 0 32px}
+
+  .feat{display:grid;grid-template-columns:repeat(3,1fr);gap:14px}
+  @media(max-width:860px){.feat{grid-template-columns:repeat(2,1fr)}}
+  @media(max-width:560px){.feat{grid-template-columns:1fr}}
+  .f{background:var(--panel);border:1px solid var(--line);border-radius:13px;padding:20px}
+  .f h3{margin:0 0 7px;font-size:15.5px;display:flex;align-items:center;gap:9px}
+  .f h3 em{font-style:normal;width:26px;height:26px;border-radius:8px;display:grid;place-items:center;
+    font-size:13px;background:#1c222b;border:1px solid var(--line)}
+  .f p{margin:0;color:var(--sub);font-size:14px}
+  .f code{font-family:var(--mono);font-size:12.5px;background:#0e1218;border:1px solid var(--line);
+    padding:1px 6px;border-radius:5px;color:#b9c6d6}
+
+  /* 步骤 */
+  .steps{counter-reset:s;display:grid;grid-template-columns:repeat(3,1fr);gap:14px}
+  @media(max-width:780px){.steps{grid-template-columns:1fr}}
+  .step{position:relative;background:var(--bg2);border:1px solid var(--line);border-radius:13px;padding:22px 20px 20px}
+  .step:before{counter-increment:s;content:counter(s);position:absolute;top:-13px;left:20px;
+    width:26px;height:26px;border-radius:50%;display:grid;place-items:center;font-size:13px;font-weight:700;
+    background:var(--green);color:#04160c}
+  .step h3{margin:4px 0 8px;font-size:15.5px}
+  .step p{margin:0;color:var(--sub);font-size:14px}
+
+  /* 更新日志 */
+  .log{border-left:2px solid var(--line);margin:0;padding:0 0 0 22px;list-style:none}
+  .log li{position:relative;padding:0 0 26px}
+  .log li:before{content:"";position:absolute;left:-29px;top:7px;width:9px;height:9px;border-radius:50%;
+    background:var(--bg);border:2px solid #3a4553}
+  .log li:first-child:before{border-color:var(--green);background:var(--green);box-shadow:0 0 0 4px rgba(47,224,122,.16)}
+  .log h3{margin:0 0 4px;font-size:15.5px;display:flex;gap:10px;align-items:baseline;flex-wrap:wrap}
+  .log h3 span{font-family:var(--mono);font-size:12.5px;color:var(--dim);font-weight:400}
+  .log ul{margin:6px 0 0;padding-left:18px;color:var(--sub);font-size:14px}
+  .log li>p{margin:0;color:var(--sub);font-size:14px}
+
+  /* FAQ */
+  details{background:var(--panel);border:1px solid var(--line);border-radius:11px;padding:0 16px;margin-bottom:10px}
+  details[open]{background:var(--panel2)}
+  summary{cursor:pointer;padding:14px 0;font-weight:600;font-size:14.5px;list-style:none;
+    display:flex;justify-content:space-between;gap:12px}
+  summary::-webkit-details-marker{display:none}
+  summary:after{content:"+";color:var(--dim);font-weight:400}
+  details[open] summary:after{content:"–"}
+  details p{margin:0 0 14px;color:var(--sub);font-size:14px}
+
+  .callout{border:1px solid #3a2c17;background:linear-gradient(180deg,#1a1509,#141009);border-radius:12px;
+    padding:16px 18px;color:#f0d9b0;font-size:14px;margin:26px 0 0}
+  .callout b{color:#ffcf7a}
+
+  footer{border-top:1px solid var(--line);padding:30px 0 46px;color:var(--dim);font-size:13px}
+  .foot{display:flex;flex-wrap:wrap;gap:14px;align-items:center}
+  .foot .sp{flex:1}
+  .foot a:hover{color:var(--fg)}
+  .kbd{font-family:var(--mono);font-size:12px;border:1px solid var(--line);border-bottom-width:2px;
+    border-radius:5px;padding:1px 6px;color:var(--sub);background:#0e1218}
+</style>
+</head>
+<body>
+
+<header>
+  <div class="wrap nav">
+    <a class="brand" href="#top"><i>9</i><span>MiniToo 看板</span></a>
+    <span class="sp"></span>
+    <a class="lnk" href="#cards">卡片</a>
+    <a class="lnk" href="#start">上手</a>
+    <a class="lnk" href="#faq">问题</a>
+    <a class="lnk" href="#log">更新</a>
+    <a class="ghost" href="https://github.com/blackinkvc/divoom-minitoo-windows">GitHub</a>
+  </div>
+</header>
+
+<main id="top">
+  <div class="wrap">
+    <div class="hero">
+      <span class="tag"><b>v1.4.1</b> · Windows 10 / 11 · 免装 Python</span>
+      <h1>把 Divoom MiniToo 当<br><span>Windows 副屏</span>用</h1>
+      <p class="lede">160×128 的蓝牙小屏，插上就能显示 CPU / 内存 / 磁盘、时钟、价格牌、Token 单价，
+        还能直接把显示器的一角搬到屏上。机身摇杆一拨就换卡片。</p>
+
+      <div class="cta">
+        <a class="btn btn-main" id="dl" href="https://github.com/blackinkvc/divoom-minitoo-windows/releases/latest/download/divoom-minitoo-win.zip">
+          ↓ 下载 Windows 版
+        </a>
+        <a class="btn btn-sub" href="https://github.com/blackinkvc/divoom-minitoo-windows/releases/latest/download/MiniTooDashboard.exe">
+          只要主程序 exe
+        </a>
+        <a class="btn btn-sub" href="https://github.com/blackinkvc/divoom-minitoo-windows/releases">所有版本</a>
+      </div>
+
+      <div class="meta">
+        <span><i class="dot"></i><span id="ver">v1.4.1</span></span>
+        <span id="size">约 33 MB 压缩包</span>
+        <span>单文件 exe，不依赖运行时</span>
+        <span>蓝牙 RFCOMM / 串口</span>
+      </div>
+
+      <div class="device" id="cards">
+        <div class="grid6">
+          <figure class="card"><img src="img/card-standard.png" alt="标准卡片：时间、CPU、内存、磁盘" loading="lazy"><figcaption><b>标准</b> · 时间 + 三路占用</figcaption></figure>
+          <figure class="card"><img src="img/card-clock.png" alt="时钟卡片：大号时间与日期" loading="lazy"><figcaption><b>时钟</b> · 大字号时间</figcaption></figure>
+          <figure class="card"><img src="img/card-minimal.png" alt="极简卡片：只有时间" loading="lazy"><figcaption><b>极简</b> · 只留时间</figcaption></figure>
+          <figure class="card"><img src="img/card-wall.png" alt="四宫格卡片" loading="lazy"><figcaption><b>四宫格</b> · 一屏四格</figcaption></figure>
+          <figure class="card"><img src="img/card-price.png" alt="价格牌卡片：BTC 价格与涨跌" loading="lazy"><figcaption><b>价格牌</b> · 涨跌一眼看</figcaption></figure>
+          <figure class="card"><img src="img/card-token.png" alt="Token 单价卡片" loading="lazy"><figcaption><b>Token 单价</b> · 输入/输出价</figcaption></figure>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <section id="feat">
+    <div class="wrap">
+      <div class="eyebrow">Features</div>
+      <h2>屏上要的东西，一次都给到</h2>
+      <p class="sec-lede">六种卡片随意切换，网页端实时改参数、立刻生效，不用重启程序。</p>
+
+      <div class="feat">
+        <div class="f">
+          <h3><em>▤</em>六种卡片</h3>
+          <p>标准 / 时钟 / 极简 / 四宫格 / 价格牌 / Token 单价，网页里点缩略图就换，配置自动保存。</p>
+        </div>
+        <div class="f">
+          <h3><em>◐</em>亮度与增益</h3>
+          <p>亮度 0–100 一路可调，另加增益补偿。屏幕本身约 250–300 nit，强光下确实有限——不是坏了。</p>
+        </div>
+        <div class="f">
+          <h3><em>⛶</em>屏幕直投</h3>
+          <p>框选显示器任意区域，按帧率推到小屏。适合盯终端、行情、监控面板的一角。</p>
+        </div>
+        <div class="f">
+          <h3><em>⇄</em>摇杆接管</h3>
+          <p>机身摇杆左右直接切卡片。网页里点「学习」，20 秒内拨一下摇杆就绑好，写入配置不丢。</p>
+        </div>
+        <div class="f">
+          <h3><em>✧</em>安装引导</h3>
+          <p>首次双击自动打开四步向导：配对蓝牙 → 连接设备 → 选卡片调亮度 → 建快捷方式、开机自启。</p>
+        </div>
+        <div class="f">
+          <h3><em>↻</em>检查更新</h3>
+          <p>查最新 Release、下载并校验 sha256，校验通过才替换自身并重启。装坏了还能回旧版。</p>
+        </div>
+      </div>
+
+      <div class="callout">
+        <b>亮度说明：</b>MiniToo 的背光是 160×128 小屏，物理亮度上限约 250–300 nit，白天靠窗会显得偏暗。
+        程序已经发到最高档并叠加增益；如果还是很暗，多半是固件把背光拉回去了——看板会每隔几帧补发一次。
+      </div>
+    </div>
+  </section>
+
+  <section id="start">
+    <div class="wrap">
+      <div class="eyebrow">Quick start</div>
+      <h2>三分钟上手</h2>
+      <p class="sec-lede">不用装 Python，不用编译，解压就用。Windows 10 / 11 自带蓝牙即可。</p>
+
+      <div class="steps">
+        <div class="step">
+          <h3>下载解压</h3>
+          <p>拿 <code>divoom-minitoo-win.zip</code>，解到任意目录。里面是 <code>MiniTooDashboard.exe</code>、命令行工具 <code>divoom.exe</code> 和说明文档。</p>
+        </div>
+        <div class="step">
+          <h3>双击跑引导</h3>
+          <p>双击 exe，浏览器自动打开安装引导。先在系统蓝牙里配对 <code>Divoom MiniToo-Audio</code>，再填 MAC 测试连接。</p>
+        </div>
+        <div class="step">
+          <h3>摇杆切卡片</h3>
+          <p>在「设备按键与摇杆」里点学习，拨一下摇杆左/右。之后想换卡片，手一拨就行，网页端也能点。</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="faq">
+    <div class="wrap">
+      <div class="eyebrow">FAQ</div>
+      <h2>常见问题</h2>
+      <p class="sec-lede"></p>
+
+      <details><summary>蓝牙里搜不到 MiniToo</summary>
+        <p>先把设备开机并进入可配对状态（长按电源键到指示灯闪）。Windows 设置 → 蓝牙和其他设备 → 添加设备 → 蓝牙，
+        名称一般是 <code>Divoom MiniToo-Audio</code>。配对成功后不用管「已连接」的音频通道，程序走的是 RFCOMM。</p>
+      </details>
+
+      <details><summary>连接测试一直失败 / 提示没有蓝牙适配器</summary>
+        <p>确认系统里有蓝牙适配器且驱动正常；USB 蓝牙棒偶尔需要重插。也可以在引导里改成串口（COM）模式，
+        先用系统蓝牙配对生成出站 COM 口，再在程序里选那个 COM。</p>
+      </details>
+
+      <details><summary>亮度拉满还是很暗，是不是把屏搞坏了</summary>
+        <p>没有。命令格式、回执、增益都验证过，限制来自屏幕物理亮度（约 250–300 nit）。室内够用，白天靠窗偏暗属正常。
+        想更亮可以贴防眩光膜改善观感，但没法突破硬件上限。</p>
+      </details>
+
+      <details><summary>摇杆拨了没反应</summary>
+        <p>个别固件不上报按键事件。这时候用网页顶部的「上一张 / 下一张」，或者键盘 <span class="kbd">←</span>
+        <span class="kbd">→</span>。也可以在「设备按键与摇杆」里重新点一次学习——学习期间别停，20 秒内完成拨动。</p>
+      </details>
+
+      <details><summary>杀毒软件报毒 / 被拦</summary>
+        <p>PyInstaller 打包的单文件 exe 常被启发式误报。可以加白名单，或者直接跑配套的 <code>divoom.exe</code> 与源码版本。
+        所有构建都由 GitHub Actions 公开流水线产出，可自行核对。</p>
+      </details>
+
+      <details><summary>检查更新失败</summary>
+        <p>先看网络能不能到 <code>api.github.com</code>。私有网络或代理可能挡住 GitHub；也可以直接在 Releases 页手动下载，
+        解压覆盖旧的 exe 即可，配置在 <code>%LOCALAPPDATA%</code> 里不会丢。</p>
+      </details>
+    </div>
+  </section>
+
+  <section id="log">
+    <div class="wrap">
+      <div class="eyebrow">Changelog</div>
+      <h2>更新日志</h2>
+      <p class="sec-lede"></p>
+
+      <ul class="log">
+        <li>
+          <h3>v1.4.1 <span>2026-12-10</span></h3>
+          <ul>
+            <li>更新脚本改用 <code>ping</code> 延时，避免无控制台下替换失败</li>
+            <li>替换失败时自动把旧版重新拉起，不让你黑屏找不到程序</li>
+          </ul>
+        </li>
+        <li>
+          <h3>v1.4.0 <span>2026-12-09</span></h3>
+          <ul>
+            <li>新增检查更新、拉取更新：下载校验 sha256 后自我替换并重启</li>
+            <li>更新进度、错误原因在网页端可见</li>
+          </ul>
+        </li>
+        <li>
+          <h3>v1.3.0 <span>2026-12-09</span></h3>
+          <ul>
+            <li>首次运行四步安装引导，另加完整使用引导 <code>/guide</code></li>
+            <li>设备按键与摇杆接管（学习模式），支持左右切卡片</li>
+            <li>网页端顶部加刷新 / 退出按钮</li>
+          </ul>
+        </li>
+        <li>
+          <h3>v1.2.0 <span>2026-12-09</span></h3>
+          <ul>
+            <li>新增 Token 单价卡与价格牌，独立时钟页 <code>/clock</code></li>
+            <li>屏幕直投：选区抓屏推流，带帧率与量化</li>
+            <li>亮度改为读回执，推图后按帧补发</li>
+          </ul>
+        </li>
+        <li>
+          <h3>v1.1.0 <span>2026-12-09</span></h3>
+          <ul>
+            <li>Windows 端 RFCOMM 直连 + 0x8B 推图握手</li>
+            <li>看板程序首个可用版</li>
+          </ul>
+        </li>
+      </ul>
+    </div>
+  </section>
+
+  <section id="get" style="padding-top:0">
+    <div class="wrap">
+      <div class="device" style="display:flex;flex-wrap:wrap;gap:18px;align-items:center;padding:26px 24px">
+        <div style="flex:1;min-width:240px">
+          <div style="font-size:19px;font-weight:700;margin-bottom:6px">四步向导都写进程序里了</div>
+          <div style="color:var(--sub);font-size:14px">下载、双击、配对、拨一下摇杆。卡住了看「常见问题」，或者直接翻 Releases 换旧版。</div>
+        </div>
+        <a class="btn btn-main" href="https://github.com/blackinkvc/divoom-minitoo-windows/releases/latest/download/divoom-minitoo-win.zip">↓ 下载 Windows 版</a>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <div class="wrap foot">
+    <span>© 2026 MiniToo 看板 · 个人自用工具，按现状提供</span>
+    <span class="sp"></span>
+    <a href="https://github.com/blackinkvc/divoom-minitoo-windows">源码</a>
+    <a href="https://github.com/blackinkvc/divoom-minitoo-windows/releases">Releases</a>
+    <a href="https://github.com/blackinkvc/divoom-minitoo-windows#readme">文档</a>
+  </div>
+</footer>
+
+<script>
+// 版本号 / 包体大小从 Release 里现取，取不到就用页面里的静态值兜底
+(async function () {
+  try {
+    var r = await fetch("https://api.github.com/repos/blackinkvc/divoom-minitoo-windows/releases/latest",
+      { headers: { Accept: "application/vnd.github+json" } });
+    if (!r.ok) return;
+    var d = await r.json();
+    if (d.tag_name) document.getElementById("ver").textContent = d.tag_name;
+    var zip = (d.assets || []).find(function (a) { return /\.zip$/.test(a.name); });
+    if (zip && zip.size) {
+      document.getElementById("size").textContent = "约 " + Math.round(zip.size / 1048576) + " MB 压缩包";
+    }
+    document.querySelectorAll('a[href$="divoom-minitoo-win.zip"]').forEach(function (a) {
+      if (d.tag_name) a.href = "https://github.com/blackinkvc/divoom-minitoo-windows/releases/download/" + d.tag_name + "/divoom-minitoo-win.zip";
+    });
+  } catch (e) { /* 离线就直接用静态链接 */ }
+})();
+</script>
+</body>
+</html>

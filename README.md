@@ -2,6 +2,9 @@
 
 把 Divoom MiniToo（160×128 蓝牙副屏）当 Windows 副屏用。
 
+> **在线下载页**：<https://blackinkvc.github.io/divoom-minitoo-windows/>
+> —— 卡片预览、上手步骤、常见问题、更新日志都在上面，下载按钮直接给最新版。
+
 ## 下载
 
 到 [Releases](../../releases) 拿 `divoom-minitoo-win.zip`，解压后：

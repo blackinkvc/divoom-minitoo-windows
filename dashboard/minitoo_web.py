@@ -945,7 +945,7 @@ class Dash:
         with self._up_lock:
             self.update.update(kw)
 
-    def up_check(self, silent=False, by="网页"):
+    def up_check(self, silent=False):
         with self._up_lock:
             if self.update["state"] in ("checking", "downloading"):
                 return {"ok": False, "error": "正忙，先等这次结束"}
@@ -2216,7 +2216,7 @@ class Handler(BaseHTTPRequestHandler):
         elif p == "/api/update":
             act = str(data.get("act") or "state")
             if act == "check":
-                self._json(d.up_check(by="网页"))
+                self._json(d.up_check())
                 return
             if act == "download":
                 self._json(d.up_download())
