@@ -1,0 +1,43 @@
+name: Build Divoom Windows exe
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+
+      - name: Install build dependencies
+        run: python -m pip install --upgrade pip pyinstaller pyserial
+
+      - name: Build single-file exe
+        run: >-
+          pyinstaller --onefile --clean --noconfirm --name divoom
+          --hidden-import serial
+          --hidden-import serial.tools.list_ports
+          --hidden-import winreg
+          divoom.py
+
+      - name: Assemble release zip
+        shell: pwsh
+        run: |
+          Copy-Item installer.bat dist/installer.bat -Force
+          Copy-Item README-WINDOWS.md dist/README-WINDOWS.md -Force
+          Compress-Archive -Path dist/divoom.exe,dist/installer.bat,dist/README-WINDOWS.md -DestinationPath divoom-minitoo-win.zip -Force
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: divoom-minitoo-win
+          path: |
+            divoom-minitoo-win.zip
+            dist/divoom.exe
+          retention-days: 90
