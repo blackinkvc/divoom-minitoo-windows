@@ -4,3 +4,8 @@ build/
 dist/
 *.spec
 .venv/
+dashboard/config.json
+dashboard/token_prices.json
+dashboard/shot.png
+dashboard/dashboard.log
+dashboard/bg_upload.png

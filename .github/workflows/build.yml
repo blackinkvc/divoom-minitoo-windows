@@ -36,6 +36,7 @@ jobs:
         run: >-
           pyinstaller --onefile --clean --noconfirm --noconsole
           --icon minitoo.ico --name MiniTooDashboard
+          --add-data "clock.html;."
           --hidden-import minitoo_push
           --hidden-import serial
           --distpath ../dist minitoo_web.py
@@ -46,7 +47,8 @@ jobs:
           Copy-Item installer.bat dist/installer.bat -Force
           Copy-Item README-WINDOWS.md dist/README-WINDOWS.md -Force
           Copy-Item dashboard/dash_preview.png dist/preview.png -Force
-          Compress-Archive -Path dist/divoom.exe,dist/MiniTooDashboard.exe,dist/installer.bat,dist/README-WINDOWS.md,dist/preview.png -DestinationPath divoom-minitoo-win.zip -Force
+          Copy-Item dashboard/clock.html dist/clock.html -Force
+          Compress-Archive -Path dist/divoom.exe,dist/MiniTooDashboard.exe,dist/installer.bat,dist/README-WINDOWS.md,dist/preview.png,dist/clock.html -DestinationPath divoom-minitoo-win.zip -Force
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4

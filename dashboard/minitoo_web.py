@@ -8,7 +8,12 @@
   python minitoo_web.py --no-open    # 只起服务
   python minitoo_web.py --port 9000
 
-也可以在浏览器里传背景图、调亮度、换布局, 改完立刻重推。
+功能:
+  · 看板卡片: 标准 / 大字时钟 / 极简 / 指标墙 / 价格牌 / Token 单价
+  · 屏幕直投: 把电脑屏幕(可框选区域)实时投到副屏
+  · 独立时钟页: /clock 全屏大时钟, 双击 clock.html 也能直接用
+  · 亮度: 下发后读设备回执, 并可用「画面增益」补偿面板本身的上限
+
 传输走已验证通道: RFCOMM channel 1 (0x8B + JPEG 容器)。
 """
 import argparse
@@ -17,6 +22,7 @@ import io
 import json
 import os
 import socket
+import subprocess
 import sys
 import threading
 import time
@@ -27,7 +33,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib import request as urlreq
 from urllib.parse import urlparse
 
-from PIL import Image, ImageDraw, ImageFont, ImageOps
+from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageFont, ImageOps
 
 import minitoo_push as mp
 
@@ -37,6 +43,9 @@ if getattr(sys, "frozen", False):
     HERE = os.path.dirname(os.path.abspath(sys.executable))
 else:
     HERE = os.path.dirname(os.path.abspath(__file__))
+RES = getattr(sys, "_MEIPASS", HERE)      # 打包进 exe 的静态资源目录
+if not os.path.isdir(RES):
+    RES = HERE
 
 DATA_DIR = os.path.join(os.environ.get("LOCALAPPDATA") or HERE, "MiniTooDashboard")
 try:
@@ -52,31 +61,40 @@ if sys.stdout is None or sys.stderr is None:
     if sys.stderr is None:
         sys.stderr = _logf
 BG_PATH = os.path.join(DATA_DIR, "bg_upload.png")
+CFG_FILE = os.path.join(DATA_DIR, "config.json")
+TOKEN_FILE = os.path.join(DATA_DIR, "token_prices.json")
 MAX_JPEG = 15500
 
-FONT_PATHS = [
-    r"C:\Windows\Fonts\msyhbd.ttc",
-    r"C:\Windows\Fonts\msyh.ttc",
-    r"C:\Windows\Fonts\Deng.ttf",
-    r"C:\Windows\Fonts\simhei.ttf",
-    "/System/Library/Fonts/PingFang.ttc",
-    r"C:\Windows\Fonts\segoeui.ttf",
-]
+FONT_SETS = {
+    "bold": [r"C:\Windows\Fonts\msyhbd.ttc", r"C:\Windows\Fonts\msyh.ttc",
+             r"C:\Windows\Fonts\Deng.ttf",
+             "/System/Library/Fonts/Hiragino Sans GB.ttc",
+             "/System/Library/Fonts/STHeiti Medium.ttc",
+             r"C:\Windows\Fonts\segoeui.ttf"],
+    "sans": [r"C:\Windows\Fonts\msyh.ttc", r"C:\Windows\Fonts\segoeui.ttf",
+             r"C:\Windows\Fonts\simhei.ttf",
+             "/System/Library/Fonts/Hiragino Sans GB.ttc",
+             "/System/Library/Fonts/STHeiti Light.ttc"],
+    "mono": [r"C:\Windows\Fonts\consolab.ttf", r"C:\Windows\Fonts\consola.ttf",
+             "/System/Library/Fonts/SFNSMono.ttf",
+             "/System/Library/Fonts/Supplemental/Andale Mono.ttf"],
+}
 _fonts = {}
 
 
-def font(size):
-    if size not in _fonts:
+def font(size, kind="sans"):
+    key = (kind, size)
+    if key not in _fonts:
         f = None
-        for p in FONT_PATHS:
+        for p in FONT_SETS.get(kind, FONT_SETS["sans"]):
             if os.path.exists(p):
                 try:
                     f = ImageFont.truetype(p, size)
                     break
                 except OSError:
                     continue
-        _fonts[size] = f or ImageFont.load_default()
-    return _fonts[size]
+        _fonts[key] = f or ImageFont.load_default()
+    return _fonts[key]
 
 
 THEMES = {
@@ -99,12 +117,47 @@ THEMES = {
 
 LABELS = {"cpu": "CPU", "mem": "MEM", "disk": "DSK", "bat": "BAT"}
 ORDER = ["cpu", "mem", "disk", "bat"]
+LAYOUTS = ["standard", "clock", "minimal", "wall", "price", "token"]
+
+# 涨红跌绿（国内习惯）, 不用欧美那套
+UP = (255, 92, 92)
+DOWN = (76, 200, 120)
+FLAT = (150, 160, 175)
+
+TOKEN_DATE = "2026-12-09"
+# 内置一份算价库快照, 离线也有一份完整名单; 网页里可改可增删
+DEFAULT_TOKENS = [
+    {"name": "GPT-6 Luna", "inp": 0.10, "out": 0.50, "cur": "USD"},
+    {"name": "Claude Sonnet 5", "inp": 2.00, "out": 10.00, "cur": "USD"},
+    {"name": "Gemini 3.6 Flash", "inp": 0.75, "out": 3.75, "cur": "USD"},
+    {"name": "Grok 4.7", "inp": 2.00, "out": 6.00, "cur": "USD"},
+    {"name": "Mistral Large 4", "inp": 0.70, "out": 2.10, "cur": "USD"},
+    {"name": "DeepSeek V4.1 Flash", "inp": 0.15, "out": 0.60, "cur": "USD"},
+    {"name": "DeepSeek V4-Pro", "inp": 0.66, "out": 1.98, "cur": "USD"},
+    {"name": "Qwen3.8-Max", "inp": 12.00, "out": 36.00, "cur": "CNY"},
+    {"name": "豆包 Seed-2.0-mini", "inp": 0.40, "out": 4.00, "cur": "CNY"},
+    {"name": "Kimi K3.1 Pro", "inp": 13.00, "out": 68.00, "cur": "CNY"},
+    {"name": "GLM-5.3-Flash", "inp": 0.80, "out": 2.80, "cur": "CNY"},
+    {"name": "GLM-5.3", "inp": 8.00, "out": 28.00, "cur": "CNY"},
+    {"name": "混元 Hy4 Flash", "inp": 0.50, "out": 2.00, "cur": "CNY"},
+    {"name": "ERNIE-5.5-Flash-Preview", "inp": 1.00, "out": 4.00, "cur": "CNY"},
+    {"name": "MiniMax M3.1 Flash", "inp": 1.00, "out": 4.00, "cur": "CNY"},
+]
+
+DEFAULT_PRICES = [
+    {"name": "BTC", "value": "62840", "change": 1.2},
+    {"name": "ETH", "value": "3120", "change": -0.8},
+    {"name": "USD/CNY", "value": "7.24", "change": 0.1},
+]
 
 DEFAULT_CFG = {
-    "layout": "standard",          # standard | clock | minimal | wall
+    "layout": "standard",          # standard | clock | minimal | wall | price | token
     "theme": "dark",
     "interval": 2.0,
     "brightness": 100,
+    "bright_channel": "auto",      # auto | raw | json
+    "bright_every": 20,            # 每 N 帧重发亮度, 0=只在连接时发
+    "boost": 100,                  # 画面增益 %, 只提亮内容不改背光; 100 = 原样
     "quality": 70,
     "transport": "rfcomm",         # rfcomm | serial
     "serial_port": "COM4",
@@ -116,9 +169,161 @@ DEFAULT_CFG = {
     "metrics": ["cpu", "mem", "disk"],
     "custom_text": "",
     "bg": False,
+    "mirror": False,               # 屏幕直投
+    "mirror_area": "",             # 空=整个虚拟屏; 或 x,y,w,h (物理像素)
+    "mirror_fps": 1.0,
+    "mirror_quality": 55,
+    "mirror_stretch": False,
+    "mirror_sharp": True,
+    "fx": 7.20,                    # USD -> CNY
+    "prices": DEFAULT_PRICES,
 }
 
 CFG_KEYS = set(DEFAULT_CFG.keys())
+
+
+def _norm(k, v):
+    """把浏览器 / 磁盘里来的值收敛到安全范围。"""
+    try:
+        if k == "interval":
+            return max(0.4, min(60.0, float(v)))
+        if k == "brightness":
+            return max(0, min(100, int(v)))
+        if k == "bright_every":
+            return max(0, min(600, int(v)))
+        if k == "boost":
+            return max(100, min(180, int(v)))
+        if k == "quality":
+            return max(25, min(95, int(v)))
+        if k == "mirror_fps":
+            return max(0.5, min(3.0, float(v)))
+        if k == "mirror_quality":
+            return max(30, min(85, int(v)))
+        if k == "fx":
+            return max(1.0, min(20.0, float(v)))
+        if k == "metrics":
+            v = [m for m in v if m in ORDER] if isinstance(v, list) else []
+            return [m for m in ORDER if m in v]
+        if k == "custom_text":
+            return str(v)[:20]
+        if k == "mirror_area":
+            return str(v).strip().replace(" ", "")[:24]
+        if k == "transport":
+            return v if v in ("rfcomm", "serial") else "rfcomm"
+        if k == "bright_channel":
+            return v if v in ("auto", "raw", "json") else "auto"
+        if k == "layout":
+            return v if v in LAYOUTS else "standard"
+        if k == "theme":
+            return v if v in THEMES else "dark"
+        if k == "prices":
+            out = []
+            for it in (v if isinstance(v, list) else [])[:12]:
+                if not isinstance(it, dict):
+                    continue
+                try:
+                    chg = float(it.get("change") or 0)
+                except (TypeError, ValueError):
+                    chg = 0.0
+                out.append({"name": str(it.get("name", "")).strip()[:12],
+                            "value": str(it.get("value", "")).strip()[:12],
+                            "change": max(-100.0, min(100.0, chg))})
+            return out
+        if k in ("mirror", "mirror_stretch", "mirror_sharp",
+                 "show_sec", "show_date", "show_week", "bg"):
+            return bool(v)
+    except (TypeError, ValueError):
+        return DEFAULT_CFG[k]
+    return v
+
+
+# ---------------- Token 价格数据 ----------------
+TOKEN = {"date": TOKEN_DATE, "rows": [dict(r) for r in DEFAULT_TOKENS]}
+
+
+def load_tokens():
+    global TOKEN
+    try:
+        if os.path.exists(TOKEN_FILE):
+            with open(TOKEN_FILE, encoding="utf-8") as f:
+                j = json.load(f)
+            rows = []
+            for r in j.get("rows") or []:
+                name = str(r.get("name", "")).strip()
+                if not name:
+                    continue
+                try:
+                    inp = float(r.get("inp"))
+                except (TypeError, ValueError):
+                    continue
+                try:
+                    out = float(r["out"]) if r.get("out") not in (None, "") else None
+                except (TypeError, ValueError):
+                    out = None
+                cur = "CNY" if str(r.get("cur", "USD")).upper() == "CNY" else "USD"
+                rows.append({"name": name[:24], "inp": inp, "out": out, "cur": cur})
+            if rows:
+                TOKEN = {"date": str(j.get("date") or TOKEN_DATE), "rows": rows}
+                return TOKEN
+    except Exception:
+        pass
+    TOKEN = {"date": TOKEN_DATE, "rows": [dict(r) for r in DEFAULT_TOKENS]}
+    return TOKEN
+
+
+def save_tokens(rows, date=None):
+    global TOKEN
+    data = {"date": date or datetime.now().strftime("%Y-%m-%d"), "rows": rows}
+    try:
+        with open(TOKEN_FILE, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=2)
+    except OSError:
+        pass
+    TOKEN = data
+    return TOKEN
+
+
+def conv_money(val, src, show, fx):
+    if val is None:
+        return None
+    v = float(val)
+    if src != show and fx:
+        if src == "USD" and show == "CNY":
+            v *= fx
+        elif src == "CNY" and show == "USD":
+            v /= fx
+    return v
+
+
+def money(v, cur):
+    if v is None:
+        return "-"
+    sym = "¥" if cur == "CNY" else "$"
+    return f"{sym}{v:.2f}"
+
+
+# ---------------- 配置持久化 ----------------
+def load_cfg():
+    cfg = dict(DEFAULT_CFG)
+    try:
+        if os.path.exists(CFG_FILE):
+            with open(CFG_FILE, encoding="utf-8") as f:
+                disk = json.load(f)
+            for k, v in (disk or {}).items():
+                if k in CFG_KEYS:
+                    cfg[k] = _norm(k, v)
+    except Exception:
+        pass
+    return cfg
+
+
+def save_cfg(cfg):
+    try:
+        with open(CFG_FILE, "w", encoding="utf-8") as f:
+            json.dump({k: cfg[k] for k in CFG_KEYS if k in cfg}, f,
+                      ensure_ascii=False, indent=2)
+    except OSError:
+        pass
 
 
 # ---------------- 采样 ----------------
@@ -171,6 +376,20 @@ def _bar(g, x, y, w, h, frac, color, bg):
         g.rectangle([x, y, x + max(1, int(w * frac)) - 1, y + h - 1], fill=color)
 
 
+def _boost(img, pct):
+    """画面增益: 只改内容亮度/对比, 不动硬件背光。"""
+    try:
+        pct = int(pct or 100)
+    except (TypeError, ValueError):
+        pct = 100
+    if pct <= 100:
+        return img
+    img = ImageEnhance.Brightness(img).enhance(pct / 100.0)
+    if pct > 115:
+        img = ImageEnhance.Contrast(img).enhance(1 + (pct - 100) / 600.0)
+    return img
+
+
 def _bg_layer(cfg):
     if cfg.get("bg") and os.path.exists(BG_PATH):
         try:
@@ -188,99 +407,262 @@ def _time_str(cfg, now):
     return now.strftime(s)
 
 
+def _date_str(cfg, now):
+    ds = now.strftime("%m/%d")
+    if cfg["show_week"]:
+        ds += " 周" + "一二三四五六日"[now.weekday()]
+    return ds
+
+
+# ---------------- 屏幕直投 ----------------
+def parse_area(s):
+    """'x,y,w,h' -> (x, y, w, h); 空/非法 -> None"""
+    if not s:
+        return None
+    try:
+        parts = [int(float(v)) for v in str(s).replace(" ", "").split(",")]
+        if len(parts) == 4 and parts[2] > 0 and parts[3] > 0:
+            return tuple(parts)
+    except (TypeError, ValueError):
+        pass
+    return None
+
+
+def grab_screen(area=None):
+    """抓一帧屏幕。area = (x, y, w, h), None = 整个虚拟屏。"""
+    if sys.platform.startswith("win"):
+        from PIL import ImageGrab
+        try:
+            if area:
+                box = (area[0], area[1], area[0] + area[2], area[1] + area[3])
+                return ImageGrab.grab(bbox=box, all_screens=True).convert("RGB")
+            return ImageGrab.grab(all_screens=True).convert("RGB")
+        except Exception:
+            if area:
+                box = (area[0], area[1], area[0] + area[2], area[1] + area[3])
+                return ImageGrab.grab(bbox=box).convert("RGB")
+            return ImageGrab.grab().convert("RGB")
+    # macOS / Linux 回退（macOS 需要「屏幕录制」权限）
+    tmp = os.path.join(DATA_DIR, "shot.png")
+    cmd = ["screencapture", "-x"]
+    if area:
+        cmd += ["-R%d,%d,%d,%d" % area]
+    cmd.append(tmp)
+    subprocess.run(cmd, check=True, capture_output=True, timeout=10)
+    return Image.open(tmp).convert("RGB")
+
+
+def render_mirror(cfg):
+    area = parse_area(cfg.get("mirror_area"))
+    img = grab_screen(area)
+    if cfg.get("mirror_stretch"):
+        out = img.resize((W, H), Image.Resampling.LANCZOS)
+    else:
+        out = ImageOps.fit(img, (W, H), Image.Resampling.LANCZOS,
+                           centering=(0.5, 0.5))
+    if cfg.get("mirror_sharp"):
+        out = out.filter(ImageFilter.UnsharpMask(radius=1.1, percent=150, threshold=2))
+    return _boost(out, cfg.get("boost", 100))
+
+
 # ---------------- 渲染 ----------------
+RUNTIME = {"token_i": 0, "price_i": 0}
+
+
 def render(cfg, snap, now=None):
     th = THEMES.get(cfg["theme"], THEMES["dark"])
     now = now or datetime.now()
+
+    if cfg.get("mirror"):
+        return render_mirror(cfg)
+
+    lay = cfg.get("layout", "standard")
+    if lay == "token":
+        img = draw_token(cfg, th, now)
+        return _boost(img, cfg.get("boost", 100))
+    if lay == "price":
+        img = draw_price(cfg, th, now)
+        return _boost(img, cfg.get("boost", 100))
+
     im = _bg_layer(cfg) or Image.new("RGB", (W, H), th["bg"])
     g = ImageDraw.Draw(im)
-    lay = cfg.get("layout", "standard")
     ms = metrics_of(cfg, snap)
 
     if lay == "clock":
         t = _time_str(cfg, now)
-        g.text((80, 48), t, font=font(28 if cfg["show_sec"] else 42), fill=th["fg"], anchor="mm")
+        g.text((80, 46), t, font=font(24 if cfg["show_sec"] else 40, "mono"),
+               fill=th["fg"], anchor="mm")
         if cfg["show_date"]:
-            ds = now.strftime("%m/%d")
-            if cfg["show_week"]:
-                ds += " 周" + "一二三四五六日"[now.weekday()]
-            g.text((80, 84), ds, font=font(12), fill=th["sub"], anchor="mm")
+            g.text((80, 84), _date_str(cfg, now), font=font(11, "sans"),
+                   fill=th["sub"], anchor="mm")
         _footer(g, cfg, th, snap, 108)
 
     elif lay == "minimal":
         t = _time_str(cfg, now)
-        g.text((80, 56), t, font=font(26 if cfg["show_sec"] else 44), fill=th["fg"], anchor="mm")
+        g.text((80, 56), t, font=font(24 if cfg["show_sec"] else 42, "mono"),
+               fill=th["fg"], anchor="mm")
         if cfg["show_date"]:
-            ds = now.strftime("%m/%d")
-            if cfg["show_week"]:
-                ds += " 周" + "一二三四五六日"[now.weekday()]
-            g.text((80, 90), ds, font=font(11), fill=th["sub"], anchor="mm")
+            g.text((80, 90), _date_str(cfg, now), font=font(11, "sans"),
+                   fill=th["sub"], anchor="mm")
         if (cfg.get("custom_text") or "").strip():
             _footer(g, cfg, th, snap, 108)
 
     elif lay == "wall":
-        g.text((7, 3), _time_str(cfg, now), font=font(12), fill=th["fg"])
+        g.text((7, 3), _time_str(cfg, now), font=font(11, "mono"), fill=th["fg"])
         if cfg["show_date"]:
-            ds = now.strftime("%m/%d")
-            if cfg["show_week"]:
-                ds += " 周" + "一二三四五六日"[now.weekday()]
-            g.text((153, 4), ds, font=font(9), fill=th["sub"], anchor="ra")
+            g.text((153, 4), _date_str(cfg, now), font=font(9, "sans"),
+                   fill=th["sub"], anchor="ra")
         g.line([(0, 18), (W, 18)], fill=th["line"])
         cells = list(ms[:4])
         while len(cells) < 4:
             cells.append(("TIME", None, th["fg"]))
         for i, (label, pct, col) in enumerate(cells):
             cx, cy = (0, 20) if i == 0 else (80, 20) if i == 1 else (0, 74) if i == 2 else (80, 74)
-            g.text((cx + 7, cy + 4), label, font=font(9), fill=th["sub"])
+            g.text((cx + 7, cy + 4), label, font=font(9, "sans"), fill=th["sub"])
             if pct is None:
-                g.text((cx + 7, cy + 15), now.strftime("%H:%M"), font=font(20), fill=th["fg"])
+                g.text((cx + 7, cy + 15), now.strftime("%H:%M"), font=font(18, "mono"),
+                       fill=th["fg"])
                 continue
-            g.text((cx + 7, cy + 14), f"{int(pct)}", font=font(26), fill=col)
-            nw = g.textlength(f"{int(pct)}", font=font(26))
-            g.text((cx + 10 + nw, cy + 27), "%", font=font(10), fill=th["sub"])
+            g.text((cx + 7, cy + 14), f"{int(pct)}", font=font(26, "mono"), fill=col)
+            nw = g.textlength(f"{int(pct)}", font=font(26, "mono"))
+            g.text((cx + 10 + nw, cy + 26), "%", font=font(9, "sans"), fill=th["sub"])
             _bar(g, cx + 7, cy + 45, 66, 5, pct / 100, col, th["bar"])
 
     else:  # standard
         if not ms:
             t = _time_str(cfg, now)
-            g.text((80, 56), t, font=font(26 if cfg["show_sec"] else 42), fill=th["fg"], anchor="mm")
+            g.text((80, 56), t, font=font(24 if cfg["show_sec"] else 40, "mono"),
+                   fill=th["fg"], anchor="mm")
             if cfg["show_date"]:
-                g.text((80, 90), now.strftime("%m/%d"), font=font(11), fill=th["sub"], anchor="mm")
+                g.text((80, 90), _date_str(cfg, now), font=font(11, "sans"),
+                       fill=th["sub"], anchor="mm")
             _footer(g, cfg, th, snap, 108)
         else:
             sec = cfg["show_sec"]
-            g.text((6, 2), _time_str(cfg, now), font=font(21 if sec else 28), fill=th["fg"])
+            g.text((6, 2), _time_str(cfg, now), font=font(20 if sec else 27, "mono"),
+                   fill=th["fg"])
             if cfg["show_date"]:
-                g.text((153, 6), now.strftime("%m/%d"), font=font(9 if sec else 11),
+                g.text((153, 6), now.strftime("%m/%d"), font=font(9 if sec else 11, "sans"),
                        fill=th["sub"], anchor="ra")
             if cfg["show_week"]:
-                g.text((153, 20), "周" + "一二三四五六日"[now.weekday()], font=font(9 if sec else 11),
-                       fill=th["sub"], anchor="ra")
+                g.text((153, 20), "周" + "一二三四五六日"[now.weekday()],
+                       font=font(9 if sec else 11, "sans"), fill=th["sub"], anchor="ra")
             g.line([(0, 42), (W, 42)], fill=th["line"])
             y = 48
             for label, pct, col in ms[:3]:
-                g.text((5, y + 1), label, font=font(9), fill=th["sub"])
-                g.text((33, y + 1), f"{int(pct):3d}%", font=font(9), fill=th["fg"])
+                g.text((5, y + 1), label, font=font(9, "bold"), fill=th["sub"])
+                g.text((33, y + 1), f"{int(pct):3d}%", font=font(9, "mono"), fill=th["fg"])
                 _bar(g, 68, y + 3, 86, 8, pct / 100, col, th["bar"])
                 y += 17
             g.line([(0, 104), (W, 104)], fill=th["line"])
             _footer(g, cfg, th, snap, 108)
+    return _boost(im, cfg.get("boost", 100))
+
+
+def _card_head(g, cfg, th, now, title):
+    ds = now.strftime("%m/%d")
+    g.text((6, 3), ds, font=font(9, "mono"), fill=th["sub"])
+    if cfg.get("show_week"):
+        # 星期是用汉字写的, 必须走中文字体, 等宽字体里没有这些字形
+        g.text((6 + g.textlength(ds, font=font(9, "mono")) + 3, 4),
+               "周" + "一二三四五六日"[now.weekday()], font=font(9, "sans"), fill=th["sub"])
+    g.text((W - 6, 3), title, font=font(9, "bold"), fill=th["sub"], anchor="ra")
+    g.line([(4, 17), (W - 4, 17)], fill=th["line"])
+
+
+def draw_price(cfg, th, now):
+    im = Image.new("RGB", (W, H), th["bg"])
+    g = ImageDraw.Draw(im)
+    _card_head(g, cfg, th, now, "PRICE")
+    prices = cfg.get("prices") or []
+    if not prices:
+        g.text((80, 70), "NO DATA", font=font(14, "bold"), fill=th["sub"], anchor="mm")
+        return im
+
+    idx = RUNTIME["price_i"] % len(prices)
+    it = prices[idx]
+    name = str(it.get("name", "?"))[:12]
+    value = str(it.get("value", "?"))[:12]
+    try:
+        chg = float(it.get("change") or 0)
+    except (TypeError, ValueError):
+        chg = 0.0
+    color = UP if chg > 0 else (DOWN if chg < 0 else FLAT)
+
+    g.text((7, 24), name, font=font(13, "bold"), fill=th["sub"])
+    g.text((W - 7, 20), value, font=font(26, "mono"), fill=th["fg"], anchor="ra")
+    g.text((7, 56), ("+" if chg >= 0 else "") + f"{chg:.2f}%",
+           font=font(19, "mono"), fill=color)
+    if chg > 0:
+        g.polygon([(W - 40, 70), (W - 16, 70), (W - 28, 56)], fill=color)
+    elif chg < 0:
+        g.polygon([(W - 40, 56), (W - 16, 56), (W - 28, 70)], fill=color)
+
+    g.line([(6, 92), (W - 6, 92)], fill=th["line"])
+    dot = 8
+    for i in range(min(len(prices), 10)):
+        c = th["fg"] if i == idx else th["bar"]
+        g.ellipse([dot, 100, dot + 7, 107], fill=c)
+        dot += 13
+    g.text((W - 7, 99), f"{idx + 1}/{len(prices)}", font=font(9, "mono"),
+           fill=th["sub"], anchor="ra")
+    return im
+
+
+def draw_token(cfg, th, now):
+    im = Image.new("RGB", (W, H), th["bg"])
+    g = ImageDraw.Draw(im)
+    _card_head(g, cfg, th, now, "TOKEN /1M")
+
+    rows = TOKEN["rows"]
+    total = len(rows)
+    if not total:
+        g.text((80, 70), "NO PRICE DATA", font=font(13, "bold"), fill=th["sub"], anchor="mm")
+        return im
+
+    idx = RUNTIME["token_i"] % total
+    rnd = RUNTIME["token_i"] // total
+    cur = ("CNY", "USD")[rnd % 2]          # 一轮人民币、一轮美元
+    it = rows[idx]
+    fx = float(cfg.get("fx") or 7.2)
+    inp = conv_money(it["inp"], it["cur"], cur, fx)
+    out = conv_money(it.get("out"), it["cur"], cur, fx)
+
+    name = it["name"]
+    fs = 14
+    while fs > 9 and g.textlength(name, font=font(fs, "bold")) > W - 14:
+        fs -= 1
+    g.text((7, 23), name, font=font(fs, "bold"), fill=th["fg"])
+    g.line([(7, 41), (W - 7, 41)], fill=th["line"])
+
+    acc = (255, 190, 90) if cur == "CNY" else th["c_cpu"]
+    g.text((7, 48), "IN ", font=font(11, "bold"), fill=th["sub"])
+    g.text((W - 7, 45), money(inp, cur), font=font(17, "mono"), fill=acc, anchor="ra")
+    g.text((7, 74), "OUT", font=font(11, "bold"), fill=th["sub"])
+    g.text((W - 7, 71), money(out, cur), font=font(17, "mono"),
+           fill=(255, 160, 70), anchor="ra")
+
+    g.line([(6, 101), (W - 6, 101)], fill=th["line"])
+    dot = 7
+    for i in range(min(total, 10)):
+        c = acc if i == idx else th["bar"]
+        g.ellipse([dot, 106, dot + 5, 111], fill=c)
+        dot += 9
+    g.text((W - 7, 104), f"{idx + 1}/{total}", font=font(9, "mono"),
+           fill=th["sub"], anchor="ra")
+    # 快照日期放到网页上看, 屏上不挤——8px 字在 128 高里容不下 descender
     return im
 
 
 def _footer(g, cfg, th, snap, y):
     txt = (cfg.get("custom_text") or "").strip()
     if not txt:
-        txt = "● LIVE"
-    col = th["sub"] if cfg.get("custom_text") else th["c_cpu"]
-    if not cfg.get("custom_text"):
-        txt = "LIVE"
         g.ellipse([5, y + 3, 12, y + 10], fill=th["c_cpu"])
-        g.text((16, y), txt, font=font(9), fill=col)
+        g.text((16, y), "LIVE", font=font(9, "bold"), fill=th["c_cpu"])
     else:
-        g.text((5, y), txt[:16], font=font(9), fill=th["fg"])
+        g.text((5, y), txt[:16], font=font(9, "sans"), fill=th["fg"])
     if snap.get("bat") is not None and snap.get("bat_chg"):
-        g.text((153, y), "CHG", font=font(9), fill=th.get("c_disk"), anchor="ra")
+        g.text((153, y), "CHG", font=font(9, "bold"), fill=th.get("c_disk"), anchor="ra")
 
 
 def encode(img, quality):
@@ -299,6 +681,44 @@ def png_of(img):
     return buf.getvalue()
 
 
+def bright_frame(ch, level):
+    if ch == "json":
+        body = json.dumps({"Command": "Channel/SetBrightness", "Brightness": level},
+                          separators=(",", ":")).encode()
+        return mp.packet(0x01, body)
+    return mp.packet(0x32, bytes([max(0, min(100, level))]))
+
+
+def friendly_error(why):
+    """把底层异常翻成能看懂的一句话: 用户看的是『连不上』, 不是 AttributeError。"""
+    s = str(why)
+    low = s.lower()
+    if "af_bluetooth" in low:
+        return "这台电脑的 Python 没有蓝牙套接字（仅 Windows 版支持 RFCOMM）"
+    if "10060" in s or "timed out" in low or "timeout" in low:
+        return "连不上设备 · 确认 MiniToo 已开机、已配对，且没被手机占着"
+    if "10049" in s or "getaddrinfo" in low:
+        return "MAC 地址无效 · 回设置里核对一下"
+    if "10048" in s or "address already in use" in low:
+        return "设备通道被占用 · 关掉手机 App 或蓝牙串口助手再重连"
+    if "connection reset" in low or "断开" in s:
+        return "设备断开了 · 会自动重连"
+    return s if len(s) <= 80 else s[:78] + "…"
+
+
+def clock_html():
+    for p in (os.path.join(RES, "clock.html"), os.path.join(HERE, "clock.html")):
+        try:
+            with open(p, encoding="utf-8") as f:
+                return f.read()
+        except OSError:
+            continue
+    return ("<!doctype html><meta charset='utf-8'><body style='background:#07080b;"
+            "color:#f3f6fa;font-family:monospace;display:flex;height:100vh;"
+            "align-items:center;justify-content:center'>clock.html 缺失, "
+            "请从压缩包里重新解压</body>")
+
+
 # ---------------- 看板服务 ----------------
 class Dash:
     def __init__(self, cfg):
@@ -315,6 +735,10 @@ class Dash:
         self.wake = threading.Event()
         self.stop = threading.Event()
         self._push_lock = threading.RLock()   # 连接流程会重入(connect -> send_brightness), 必须可重入
+        self.last_img = None
+        self.bright = {"ask": None, "ack": None, "ch": "-", "at": ""}
+        self._last_bright = None
+        load_tokens()
 
     # -- 日志 --
     def note(self, msg, kind="info"):
@@ -324,26 +748,13 @@ class Dash:
     def update_cfg(self, new):
         with self.lock:
             for k, v in new.items():
-                if k not in CFG_KEYS:
-                    continue
-                if k == "interval":
-                    v = max(1.0, min(60.0, float(v)))
-                elif k == "brightness":
-                    v = max(0, min(100, int(v)))
-                elif k == "quality":
-                    v = max(25, min(95, int(v)))
-                elif k == "metrics":
-                    v = [m for m in v if m in ORDER] if isinstance(v, list) else []
-                    v = [m for m in ORDER if m in v]
-                elif k == "custom_text":
-                    v = str(v)[:20]
-                elif k == "transport":
-                    v = v if v in ("rfcomm", "serial") else "rfcomm"
-                self.cfg[k] = v
+                if k in CFG_KEYS:
+                    self.cfg[k] = _norm(k, v)
             cfg = dict(self.cfg)
+            save_cfg(cfg)
         self.wake.set()
-        if cfg["brightness"] != self.cfg.get("_last_bright"):
-            self.cfg["_last_bright"] = cfg["brightness"]
+        if cfg["brightness"] != self._last_bright:
+            self._last_bright = cfg["brightness"]
             self.send_brightness(cfg["brightness"])
 
     # -- 连接 --
@@ -365,19 +776,51 @@ class Dash:
         self.error = None
         self.send_brightness(cfg["brightness"])
 
-    def send_brightness(self, level):
+    def send_brightness(self, level, channel=None, read_ack=True):
+        """下发亮度并读设备回执。
+
+        设备对 0x32 会回 04 32 55 <值>；读不到回执说明这条通道被固件忽略——
+        这正好是「设到 100 还是不亮」需要区分的地方。
+        """
         with self._push_lock:
             if not self.link:
-                return
+                return None
             try:
-                self.link.send(mp.packet(0x32, bytes([int(level)])))
-                time.sleep(0.25)
-            except Exception as e:
-                self.error = f"亮度设置失败: {e}"
+                level = max(0, min(100, int(level)))
+            except (TypeError, ValueError):
+                return None
+            ch_cfg = channel or self.cfg.get("bright_channel", "auto")
+            order = ["raw", "json"] if ch_cfg == "auto" else [ch_cfg]
+            stamp = datetime.now().strftime("%H:%M:%S")
+            for ch in order:
+                try:
+                    self.link.send(bright_frame(ch, level))
+                except Exception as e:
+                    self.error = f"亮度下发失败: {e}"
+                    continue
+                if not read_ack:
+                    self.bright = {"ask": level, "ack": None, "ch": ch, "at": stamp}
+                    time.sleep(0.05)
+                    return self.bright
+                try:
+                    val = self.link.wait_for(
+                        lambda op, b, raw: (b[0] if (op == 0x32 and b) else None),
+                        0.7, "亮度回执")
+                    self.bright = {"ask": level, "ack": int(val), "ch": ch, "at": stamp}
+                    self.note(f"亮度 {level}% · 设备回执 {int(val)}", "ok")
+                    time.sleep(0.12)
+                    return self.bright
+                except TimeoutError:
+                    self.bright = {"ask": level, "ack": None, "ch": ch, "at": stamp}
+                except Exception as e:
+                    self.error = f"亮度回执异常: {e}"
+                    break
+            self.note(f"亮度 {level}% · 无回执（{ch_cfg} 通道被忽略?）", "err")
+            return self.bright
 
     def drop(self, why):
-        self.error = why
-        self.note(why, "err")
+        self.error = friendly_error(why)
+        self.note(self.error, "err")
         if self.link:
             try:
                 self.link.close()
@@ -392,9 +835,12 @@ class Dash:
         with self._push_lock:
             if not self.link:
                 self.connect()
-            self.snap = collect()
+            if not cfg.get("mirror"):
+                self.snap = collect()
             img = render(cfg, self.snap)
-            jpeg = encode(img, cfg["quality"])
+            self.last_img = img
+            q = cfg["mirror_quality"] if cfg.get("mirror") else cfg["quality"]
+            jpeg = encode(img, q)
             t0 = time.monotonic()
             r = mp.push(self.link, [jpeg], 60000, 10, False)
             r["ms"] = round((time.monotonic() - t0) * 1000)
@@ -402,15 +848,28 @@ class Dash:
             self.frames += 1
             self.last = r
             self.error = None
+            lay = "屏幕直投" if cfg.get("mirror") else cfg.get("layout")
             self.log.appendleft({"t": r["at"],
-                                 "msg": f"推送 {r['size']}B · 上传 {r['ms']}ms · 重传 {r['retx']}",
+                                 "msg": f"{lay} · {r['size']}B · 上传 {r['ms']}ms · 重传 {r['retx']}",
                                  "kind": "ok"})
+            # 0x8B 推图后固件可能把背光拉回场景默认值, 隔一段补一次
+            every = int(cfg.get("bright_every") or 0)
+            if every > 0 and self.frames % every == 0:
+                self.send_brightness(cfg["brightness"], read_ack=False)
+            if not cfg.get("mirror"):
+                if cfg.get("layout") == "price":
+                    RUNTIME["price_i"] += 1
+                elif cfg.get("layout") == "token":
+                    RUNTIME["token_i"] += 1
             return r
 
     def preview_png(self):
         with self.lock:
             cfg = dict(self.cfg)
-        return png_of(render(cfg, self.snap))
+        with self._push_lock:
+            if cfg.get("mirror") and self.last_img is not None:
+                return png_of(self.last_img)
+            return png_of(render(cfg, self.snap))
 
     def state(self):
         with self.lock:
@@ -418,6 +877,8 @@ class Dash:
         return {"cfg": cfg, "paused": self.paused,
                 "connected": self.link is not None, "transport": self.transport,
                 "frames": self.frames, "last": self.last, "error": self.error,
+                "bright": self.bright,
+                "tokens": TOKEN,
                 "log": list(self.log)[:24]}
 
     # -- 主循环 --
@@ -440,7 +901,8 @@ class Dash:
                 self.wake.wait(min(6.0, 1.5 * fails))
                 self.wake.clear()
                 continue
-            wait = max(0.2, cfg["interval"] - (time.monotonic() - t0))
+            gap = (1.0 / max(0.5, cfg["mirror_fps"])) if cfg.get("mirror") else cfg["interval"]
+            wait = max(0.15, gap - (time.monotonic() - t0))
             self.wake.wait(wait)
             self.wake.clear()
 
@@ -456,26 +918,39 @@ PAGE = r"""<!doctype html>
 *{box-sizing:border-box}
 html,body{margin:0;background:#0b0d12;color:#e6e8ee;
   font:13px/1.55 system-ui,"Segoe UI","Microsoft YaHei",sans-serif;-webkit-font-smoothing:antialiased}
-.app{display:grid;grid-template-columns:344px minmax(0,1fr);gap:14px;padding:14px;min-height:100vh;max-width:1180px;margin:0 auto}
+.topbar{display:flex;align-items:center;gap:9px;padding:9px 14px;background:#10141c;
+  border-bottom:1px solid #1d222d;position:sticky;top:0;z-index:6;flex-wrap:wrap}
+.topbar b{font-size:13px;font-weight:600}
+.topbar .sp{flex:1}
+.badge{font-size:11px;padding:3px 9px;border-radius:999px;background:#171c26;color:#8b93a7;
+  border:1px solid #242a37;white-space:nowrap}
+.badge.ok{color:#6fe0a2;border-color:#1f6b43;background:#10241a}
+.badge.err{color:#ffb0bd;border-color:#6b3040;background:#211318}
+.app{display:grid;grid-template-columns:344px minmax(0,1fr);gap:14px;padding:14px;max-width:1240px;margin:0 auto}
 .card{background:#141821;border:1px solid #242a37;border-radius:14px;padding:14px}
 .card+.card{margin-top:14px}
 h3{margin:0 0 10px;font-size:12px;letter-spacing:.08em;color:#8b93a7;font-weight:600;text-transform:uppercase}
+h3 .sub{font-size:10.5px;letter-spacing:0;text-transform:none;color:#6c7486;font-weight:400;margin-left:6px}
 .screen{background:#000;border-radius:10px;padding:6px;display:flex;justify-content:center;border:1px solid #242a37}
 #preview{width:320px;height:256px;image-rendering:pixelated;display:block;border-radius:6px}
 .meta{display:flex;justify-content:space-between;color:#6c7486;font-size:11px;margin-top:8px}
-.status{margin-top:10px;padding:8px 10px;border-radius:8px;background:#10141c;border:1px solid #222836;font-size:12px;color:#a9b1c3}
+.status{margin-top:10px;padding:8px 10px;border-radius:8px;background:#10141c;border:1px solid #222836;
+  font-size:12px;color:#a9b1c3;line-height:1.5}
 .status b{color:#e6e8ee;font-weight:600}
 .status.err{border-color:#4a2430;background:#1c1216;color:#ffb0bd}
 .btns{display:grid;grid-template-columns:repeat(2,1fr);gap:8px;margin-top:10px}
+.btns3{display:grid;grid-template-columns:repeat(3,1fr);gap:7px;margin-top:8px}
+.btns5{display:grid;grid-template-columns:repeat(5,1fr);gap:6px;margin-top:8px}
 button{cursor:pointer;border:1px solid #2b3343;background:#1a1f2b;color:#dfe3ec;border-radius:9px;
   padding:8px 4px;font-size:12px;font-family:inherit;transition:.15s}
 button:hover{background:#222836;border-color:#3a4460}
+button:disabled{opacity:.5;cursor:default}
 button.primary{background:#1d6fe0;border-color:#2b82ff;color:#fff}
 button.primary:hover{background:#2580f0}
 button.on{background:#3a2130;border-color:#6b3040;color:#ffb0bd}
 button.danger{color:#a9b1c3}
 button.danger:hover{background:#3a2028;border-color:#6b3444;color:#ffb0bd}
-.log{height:176px;overflow:auto;font:11px/1.6 ui-monospace,Consolas,monospace;color:#8b93a7}
+.log{height:168px;overflow:auto;font:11px/1.6 ui-monospace,Consolas,monospace;color:#8b93a7}
 .log div{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .log .ok{color:#69d69b}.log .err{color:#ff8f9f}
 .log .t{color:#5a6070;margin-right:6px}
@@ -484,8 +959,8 @@ button.danger:hover{background:#3a2028;border-color:#6b3444;color:#ffb0bd}
 .row{display:flex;align-items:center;gap:10px;margin:7px 0}
 .row label{flex:0 0 62px;color:#9aa2b4;font-size:12px}
 .row.col{align-items:flex-start;flex-direction:column;gap:6px}
-select,input[type=text],input[type=number]{flex:1;min-width:0;background:#0d1118;border:1px solid #262d3b;color:#dfe3ec;
-  border-radius:8px;padding:6px 8px;font:inherit;font-size:12px;outline:none}
+select,input[type=text],input[type=number]{flex:1;min-width:0;background:#0d1118;border:1px solid #262d3b;
+  color:#dfe3ec;border-radius:8px;padding:6px 8px;font:inherit;font-size:12px;outline:none}
 select:focus,input:focus{border-color:#2b82ff}
 input[type=range]{flex:1;min-width:0;accent-color:#2b82ff;height:18px}
 .val{flex:0 0 48px;text-align:right;color:#7f8798;font:11px ui-monospace,Consolas,monospace}
@@ -505,9 +980,35 @@ input[type=range]{flex:1;min-width:0;accent-color:#2b82ff;height:18px}
 main .card{margin-top:0}
 footer{color:#5a6070;font-size:11px;margin-top:14px;text-align:center}
 .hint{color:#6c7486;font-size:11px;margin:4px 0 0}
+.bs{font:11.5px/1.6 ui-monospace,Consolas,monospace;color:#a9b1c3;background:#10141c;
+  border:1px solid #222836;border-radius:8px;padding:7px 9px;margin-top:8px}
+.bs.ok{color:#6fe0a2;border-color:#1f6b43}
+.bs.err{color:#ffb0bd;border-color:#4a2430}
+.tblwrap{max-height:236px;overflow:auto;margin:2px 0 8px;border-radius:8px}
+.tok{width:100%;border-collapse:collapse;font-size:12px;table-layout:fixed}
+.tok th,.tok td{padding:4px 3px;border-bottom:1px solid #1e2431;text-align:left;overflow:hidden}
+.tok th{color:#7c8496;font-weight:600;font-size:11px;position:sticky;top:0;background:#141821}
+.tok th:nth-child(1),.tok td:nth-child(1){width:38%}
+.tok th:nth-child(2),.tok td:nth-child(2){width:20%}
+.tok th:nth-child(3),.tok td:nth-child(3){width:21%}
+.tok th:nth-child(4),.tok td:nth-child(4){width:15%}
+.tok th:nth-child(5),.tok td:nth-child(5){width:6%;text-align:center}
+.tok input,.tok select{width:100%;background:#0d1118;border:1px solid #222836;color:#dfe3ec;
+  border-radius:6px;padding:4px 5px;font:inherit;font-size:11px}
+.tok select{padding:4px 2px}
+.tok .del{color:#7c8496;cursor:pointer;border:0;background:none;padding:2px 4px;font-size:12px}
+.tok .del:hover{color:#ff8f9f}
 </style>
 </head>
 <body>
+<div class="topbar">
+  <b>MiniToo 看板</b>
+  <span class="badge" id="layBadge">标准</span>
+  <span class="badge" id="devBadge">设备检测中…</span>
+  <span class="badge" id="brightBadge">亮度 —</span>
+  <div class="sp"></div>
+  <button id="btnClock" style="padding:5px 12px">打开时钟页面</button>
+</div>
 <div class="app">
   <aside>
     <div class="card">
@@ -547,7 +1048,7 @@ footer{color:#5a6070;font-size:11px;margin-top:14px;text-align:center}
         <div class="row col"><label>系统指标</label>
           <div class="chips" id="metrics"></div>
         </div>
-        <div class="hint">点选要显示的指标（标准布局取前 3 个，指标墙最多 4 个）</div>
+        <div class="hint">标准布局取前 3 个，指标墙最多 4 个</div>
         <div class="row" style="margin-top:12px"><label>时钟</label>
           <label class="switch"><input type="checkbox" id="show_sec"/> 显示秒</label>
         </div>
@@ -558,14 +1059,29 @@ footer{color:#5a6070;font-size:11px;margin-top:14px;text-align:center}
       </div>
 
       <div class="card sec">
-        <h3>刷新</h3>
-        <div class="row"><label>间隔</label><input type="range" id="interval" min="1" max="30" step="0.5"/><span class="val" id="interval_v"></span></div>
+        <h3>亮度 <span class="sub">下发后读设备回执</span></h3>
         <div class="row"><label>亮度</label><input type="range" id="brightness" min="0" max="100" step="5"/><span class="val" id="brightness_v"></span></div>
-        <div class="row"><label>画质</label><input type="range" id="quality" min="30" max="90" step="5"/><span class="val" id="quality_v"></span></div>
+        <div class="row"><label>通道</label>
+          <select id="bright_channel">
+            <option value="auto">自动（0x32 → JSON 回退）</option>
+            <option value="raw">只用二进制 0x32</option>
+            <option value="json">只用 JSON 命令</option>
+          </select>
+        </div>
+        <div class="row"><label>补发</label><input type="number" id="bright_every" min="0" max="600" step="5"/><span class="hint" style="flex:1">每 N 帧重发（0=只在连接时）</span></div>
+        <div class="bs" id="brightStatus">—</div>
+        <div class="btns5" id="brightTest">
+          <button data-b="0">0</button><button data-b="25">25</button><button data-b="50">50</button>
+          <button data-b="75">75</button><button data-b="100">100</button>
+        </div>
+        <div class="row" style="margin-top:12px"><label>增益</label><input type="range" id="boost" min="100" max="170" step="5"/><span class="val" id="boost_v"></span></div>
+        <div class="hint">增益只提亮画面内容，不改变背光上限；面板本身最高约 300 nit，比手机屏暗是正常的。</div>
       </div>
 
       <div class="card sec">
-        <h3>传输</h3>
+        <h3>刷新与传输</h3>
+        <div class="row"><label>间隔</label><input type="range" id="interval" min="1" max="30" step="0.5"/><span class="val" id="interval_v"></span></div>
+        <div class="row"><label>画质</label><input type="range" id="quality" min="30" max="90" step="5"/><span class="val" id="quality_v"></span></div>
         <div class="row"><label>通道</label>
           <select id="transport">
             <option value="rfcomm">蓝牙 RFCOMM ch1（推荐）</option>
@@ -576,18 +1092,71 @@ footer{color:#5a6070;font-size:11px;margin-top:14px;text-align:center}
         <div class="row"><label>设备 MAC</label><input type="text" id="mac"/></div>
         <div class="hint">改通道后点「重连」生效</div>
       </div>
+
+      <div class="card sec">
+        <h3>屏幕直投 <span class="sub">把电脑画面投到副屏</span></h3>
+        <div class="row"><label>开关</label>
+          <label class="switch"><input type="checkbox" id="mirror"/> 启用（看板暂停，改投屏幕）</label>
+        </div>
+        <div class="row"><label>区域</label><input type="text" id="mirror_area" placeholder="留空=整个屏幕；或 x,y,w,h"/></div>
+        <div class="row"><label>帧率</label><input type="range" id="mirror_fps" min="0.5" max="3" step="0.5"/><span class="val" id="mirror_fps_v"></span></div>
+        <div class="row"><label>画质</label><input type="range" id="mirror_quality" min="30" max="85" step="5"/><span class="val" id="mirror_quality_v"></span></div>
+        <div class="row"><label>填充</label>
+          <label class="switch"><input type="checkbox" id="mirror_stretch"/> 拉伸铺满（默认等比裁切）</label>
+        </div>
+        <div class="row"><label>锐化</label>
+          <label class="switch"><input type="checkbox" id="mirror_sharp"/> 文字更清楚</label>
+        </div>
+        <div class="hint">区域按<b>物理像素</b>给（高 DPI 屏别用逻辑像素）。想让副屏只显示某个窗口，把窗口拖到固定位置后量一下即可。</div>
+      </div>
+
+      <div class="card sec">
+        <h3>Token 单价 <span class="sub" id="tdate">—</span></h3>
+        <div class="row"><label>汇率</label><input type="number" id="fx" step="0.01" min="1" max="20"/><span class="hint" style="flex:1">1 USD = ? CNY</span></div>
+        <div class="tblwrap">
+          <table class="tok">
+            <thead><tr><th>模型</th><th>输入</th><th>输出</th><th>币种</th><th></th></tr></thead>
+            <tbody id="tokRows"></tbody>
+          </table>
+        </div>
+        <div class="btns3">
+          <button id="tokAdd">+ 加一行</button>
+          <button id="tokSave" class="primary">保存</button>
+          <button id="tokReset">恢复内置</button>
+        </div>
+        <div class="hint">单价 = 每 100 万 token。设备上轮播：一轮人民币、一轮美元。</div>
+      </div>
     </div>
+
+    <div class="card sec" style="margin-top:14px">
+      <h3>价格牌内容 <span class="sub">模板选「价格牌」后生效</span></h3>
+      <div class="tblwrap" style="max-height:180px">
+        <table class="tok">
+          <thead><tr><th>名称</th><th>价格</th><th>涨跌 %</th><th></th></tr></thead>
+          <tbody id="priceRows"></tbody>
+        </table>
+      </div>
+      <div class="btns3" style="grid-template-columns:1fr 1fr">
+        <button id="priceAdd">+ 添加一行</button>
+        <button id="priceSave" class="primary">保存价格牌</button>
+      </div>
+      <div class="hint">涨红跌绿。改动保存后立即重推。</div>
+    </div>
+
     <footer>改动会自动保存并立即重推 · 建议保持本页开着</footer>
   </main>
 </div>
 <script>
 const $ = id => document.getElementById(id);
-const LAYOUTS = [["standard","标准（时间+指标）"],["clock","大字时钟"],["minimal","极简"],["wall","指标墙 2×2"]];
+const LAYOUTS = [["standard","标准（时间+指标）"],["clock","大字时钟"],["minimal","极简"],
+                 ["wall","指标墙 2×2"],["price","价格牌（轮播）"],["token","Token 单价（轮播）"]];
+const LAYNAME = {};  LAYOUTS.forEach(p => LAYNAME[p[0]] = p[1]);
 const THEMES = [["dark","暗黑"],["ocean","深海"],["amber","暖橙"],["mono","纯黑"],["light","浅色"]];
 const METRICS = [["cpu","CPU"],["mem","内存"],["disk","磁盘"],["bat","电量"]];
-let cfg = {}, dirty_tm = null, lastPng = 0;
+let CFG = {}, TOK = {date:"", rows:[]}, lastPng = 0, saveTm = null;
 
 function fillSelect(el, arr){ el.innerHTML = arr.map(([v,t])=>`<option value="${v}">${t}</option>`).join(""); }
+function esc(s){ return String(s == null ? "" : s).replace(/&/g,"&amp;").replace(/"/g,"&quot;").replace(/</g,"&lt;"); }
 
 function fillMetrics(on){
   $("metrics").innerHTML = METRICS.map(([v,t])=>
@@ -595,14 +1164,68 @@ function fillMetrics(on){
   $("metrics").querySelectorAll(".chip").forEach(c=>c.onclick=()=>{ c.classList.toggle("on"); save(); });
 }
 
+function fillTokens(t){
+  TOK = t || {date:"", rows:[]};
+  $("tdate").textContent = TOK.date ? ("快照 " + TOK.date) : "";
+  $("tokRows").innerHTML = (TOK.rows||[]).map((r,i)=>`<tr>
+    <td class="n"><input data-i="${i}" data-k="name" value="${esc(r.name)}"></td>
+    <td><input data-i="${i}" data-k="inp" value="${r.inp}"></td>
+    <td><input data-i="${i}" data-k="out" value="${r.out == null ? "" : r.out}"></td>
+    <td><select data-i="${i}" data-k="cur">
+      <option${r.cur==="CNY"?" selected":""}>CNY</option>
+      <option${r.cur==="USD"?" selected":""}>USD</option></select></td>
+    <td><button class="del" data-del="${i}">✕</button></td></tr>`).join("");
+  $("tokRows").querySelectorAll("[data-del]").forEach(b=>{
+    b.onclick = ()=>{ const rows = readTokens(); rows.splice(Number(b.dataset.del),1); fillTokens({date:TOK.date, rows}); };
+  });
+}
+
+function readTokens(){
+  const out = [];
+  $("tokRows").querySelectorAll("tr").forEach(tr=>{
+    const o = {};
+    tr.querySelectorAll("[data-k]").forEach(inp=>{ o[inp.dataset.k] = inp.value; });
+    o.inp = parseFloat(o.inp); o.out = o.out === "" ? null : parseFloat(o.out);
+    if (o.name && isFinite(o.inp)) out.push(o);
+  });
+  return out;
+}
+
+function fillPrices(list){
+  $("priceRows").innerHTML = (list||[]).map((p,i)=>`<tr>
+    <td class="n"><input data-p="${i}" data-k="name" value="${esc(p.name)}"></td>
+    <td><input data-p="${i}" data-k="value" value="${esc(p.value)}"></td>
+    <td><input data-p="${i}" data-k="change" value="${p.change == null ? 0 : p.change}"></td>
+    <td><button class="del" data-pdel="${i}">✕</button></td></tr>`).join("");
+  $("priceRows").querySelectorAll("[data-pdel]").forEach(b=>{
+    b.onclick = ()=>{ const arr = readPrices(); arr.splice(Number(b.dataset.pdel),1); fillPrices(arr); save(); };
+  });
+}
+function readPrices(){
+  const out = [];
+  $("priceRows").querySelectorAll("tr").forEach(tr=>{
+    const o = {};
+    tr.querySelectorAll("[data-k]").forEach(inp=>{ o[inp.dataset.k] = inp.value; });
+    o.change = parseFloat(o.change); if(!isFinite(o.change)) o.change = 0;
+    out.push(o);
+  });
+  return out;
+}
+
 function apply(c){
   $("layout").value = c.layout; $("theme").value = c.theme;
-  $("interval").value = c.interval; $("brightness").value = c.brightness; $("quality").value = c.quality;
+  $("interval").value = c.interval; $("quality").value = c.quality;
+  $("brightness").value = c.brightness; $("bright_channel").value = c.bright_channel;
+  $("bright_every").value = c.bright_every; $("boost").value = c.boost; $("fx").value = c.fx;
   $("show_sec").checked = !!c.show_sec; $("show_date").checked = !!c.show_date; $("show_week").checked = !!c.show_week;
   $("custom_text").value = c.custom_text || "";
   $("transport").value = c.transport; $("serial_port").value = c.serial_port || "COM4";
   $("mac").value = c.mac; $("bg").checked = !!c.bg;
+  $("mirror").checked = !!c.mirror; $("mirror_area").value = c.mirror_area || "";
+  $("mirror_fps").value = c.mirror_fps; $("mirror_quality").value = c.mirror_quality;
+  $("mirror_stretch").checked = !!c.mirror_stretch; $("mirror_sharp").checked = !!c.mirror_sharp;
   fillMetrics(c.metrics || []);
+  fillPrices(c.prices || []);
   syncVals(); togglePort();
 }
 
@@ -610,6 +1233,9 @@ function syncVals(){
   $("interval_v").textContent = Number($("interval").value).toFixed(1) + "s";
   $("brightness_v").textContent = $("brightness").value + "%";
   $("quality_v").textContent = $("quality").value;
+  $("boost_v").textContent = $("boost").value + "%";
+  $("mirror_fps_v").textContent = Number($("mirror_fps").value).toFixed(1) + "fps";
+  $("mirror_quality_v").textContent = $("mirror_quality").value;
 }
 function togglePort(){ $("row_port").style.display = $("transport").value === "serial" ? "flex" : "none"; }
 
@@ -617,36 +1243,56 @@ function collect(){
   return {
     layout: $("layout").value, theme: $("theme").value,
     interval: parseFloat($("interval").value), brightness: parseInt($("brightness").value),
-    quality: parseInt($("quality").value), transport: $("transport").value,
-    serial_port: $("serial_port").value.trim() || "COM4", mac: $("mac").value.trim(),
+    bright_channel: $("bright_channel").value, bright_every: parseInt($("bright_every").value) || 0,
+    boost: parseInt($("boost").value), quality: parseInt($("quality").value),
+    transport: $("transport").value, serial_port: $("serial_port").value.trim() || "COM4",
+    mac: $("mac").value.trim(),
     show_sec: $("show_sec").checked, show_date: $("show_date").checked, show_week: $("show_week").checked,
-    custom_text: $("custom_text").value,
-    bg: $("bg").checked,
-    metrics: [...$("metrics").querySelectorAll(".chip.on")].map(e=>e.dataset.m)
+    custom_text: $("custom_text").value, bg: $("bg").checked,
+    mirror: $("mirror").checked, mirror_area: $("mirror_area").value.trim(),
+    mirror_fps: parseFloat($("mirror_fps").value), mirror_quality: parseInt($("mirror_quality").value),
+    mirror_stretch: $("mirror_stretch").checked, mirror_sharp: $("mirror_sharp").checked,
+    fx: parseFloat($("fx").value) || 7.2,
+    metrics: [...$("metrics").querySelectorAll(".chip.on")].map(e=>e.dataset.m),
+    prices: readPrices()
   };
 }
 
-let saveTm = null;
 function save(){
   clearTimeout(saveTm);
   saveTm = setTimeout(async ()=>{
     syncVals();
     await fetch("/api/config", {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify(collect())});
     refreshPreview(true);
-  }, 220);
+  }, 200);
 }
 
 async function refreshPreview(force){
   const now = Date.now();
   if(!force && now - lastPng < 900) return;
   lastPng = now;
-  const img = $("preview");
-  img.src = "/api/preview.png?t=" + now;
+  $("preview").src = "/api/preview.png?t=" + now;
 }
 
 function renderStatus(s){
   const box = $("status");
   $("frames").textContent = "帧 " + s.frames;
+  $("layBadge").textContent = s.cfg && s.cfg.mirror ? "屏幕直投" : (LAYNAME[s.cfg.layout] || s.cfg.layout);
+  $("devBadge").textContent = s.connected ? "设备在线" : "未连接";
+  $("devBadge").className = "badge " + (s.connected ? "ok" : "err");
+
+  const b = s.bright || {};
+  const bb = $("brightBadge"), bs = $("brightStatus");
+  if (b.ask == null){ bb.textContent = "亮度 —"; bb.className = "badge"; bs.textContent = "还没下发过亮度"; bs.className = "bs"; }
+  else {
+    const ack = b.ack == null ? "无回执" : ("设备回执 " + b.ack);
+    bb.textContent = "亮度 " + b.ask + "% · " + (b.ack == null ? "未确认" : b.ack);
+    bb.className = "badge " + (b.ack == null ? "err" : "ok");
+    bs.className = "bs " + (b.ack == null ? "err" : "ok");
+    bs.innerHTML = `请求 ${b.ask}% · ${ack} · ${b.ch} 通道 · ${b.at || ""}`
+      + (b.ack == null ? "<br/>设备没回这条命令 —— 换个通道再试，或它就是被固件忽略了。" : "");
+  }
+
   if(s.error){ box.className = "status err"; box.innerHTML = "⚠ " + s.error; }
   else if(s.paused){ box.className = "status"; box.innerHTML = "<b>已暂停</b> · 设备保持最后一帧"; }
   else if(s.connected){
@@ -657,8 +1303,7 @@ function renderStatus(s){
   } else { box.className = "status"; box.innerHTML = "正在连接设备…"; }
   $("btnPause").textContent = s.paused ? "继续" : "暂停";
   $("btnPause").className = s.paused ? "on" : "";
-  const lg = $("log");
-  lg.innerHTML = (s.log||[]).map(e=>`<div class="${e.kind}"><span class="t">${e.t}</span>${e.msg}</div>`).join("");
+  $("log").innerHTML = (s.log||[]).map(e=>`<div class="${e.kind}"><span class="t">${e.t}</span>${e.msg}</div>`).join("");
 }
 
 async function poll(){
@@ -672,15 +1317,18 @@ async function poll(){
 async function boot(){
   fillSelect($("layout"), LAYOUTS); fillSelect($("theme"), THEMES);
   const s = await (await fetch("/api/state")).json();
-  cfg = s.cfg; apply(cfg); renderStatus(s);
-  ["layout","theme","show_sec","show_date","show_week","transport","bg"].forEach(id=>{
+  CFG = s.cfg; apply(CFG); fillTokens(s.tokens); renderStatus(s);
+
+  ["layout","theme","show_sec","show_date","show_week","transport","bg",
+   "bright_channel","mirror","mirror_stretch","mirror_sharp"].forEach(id=>{
     $(id).addEventListener("change", ()=>{ if(id==="transport") togglePort(); save(); });
   });
-  ["interval","brightness","quality"].forEach(id=>{
+  ["interval","brightness","quality","boost","mirror_fps","mirror_quality"].forEach(id=>{
     $(id).addEventListener("input", syncVals);
     $(id).addEventListener("change", save);
   });
-  ["custom_text","serial_port","mac"].forEach(id=>$(id).addEventListener("input", save));
+  ["custom_text","serial_port","mac","mirror_area","fx"].forEach(id=>$(id).addEventListener("input", save));
+  $("bright_every").addEventListener("change", save);
 
   $("bgfile").addEventListener("change", async ev=>{
     const f = ev.target.files[0]; if(!f) return;
@@ -689,6 +1337,42 @@ async function boot(){
     $("bg").checked = true; save(); refreshPreview(true);
   });
 
+  $("brightTest").querySelectorAll("button").forEach(b=>{
+    b.onclick = async ()=>{
+      b.disabled = true;
+      await fetch("/api/bright", {method:"POST", headers:{"Content-Type":"application/json"},
+                                  body: JSON.stringify({level: Number(b.dataset.b)})});
+      b.disabled = false; poll();
+    };
+  });
+
+  $("tokAdd").onclick = ()=>{
+    const rows = readTokens();
+    rows.push({name:"NEW", inp:1, out:2, cur:"CNY"});
+    fillTokens({date:TOK.date, rows});
+  };
+  $("tokSave").onclick = async ()=>{
+    await fetch("/api/tokens", {method:"POST", headers:{"Content-Type":"application/json"},
+      body: JSON.stringify({rows: readTokens(), date: TOK.date})});
+    const s2 = await (await fetch("/api/state")).json();
+    fillTokens(s2.tokens); refreshPreview(true);
+  };
+  $("tokReset").onclick = async ()=>{
+    if(!confirm("恢复成内置的那份快照？当前的改动会丢掉。")) return;
+    await fetch("/api/tokens", {method:"POST", headers:{"Content-Type":"application/json"},
+      body: JSON.stringify({reset: true})});
+    const s2 = await (await fetch("/api/state")).json();
+    fillTokens(s2.tokens); refreshPreview(true);
+  };
+
+  $("priceAdd").onclick = ()=>{
+    const arr = readPrices();
+    arr.push({name:"NEW", value:"0", change:0});
+    fillPrices(arr); save();
+  };
+  $("priceSave").onclick = save;
+
+  $("btnClock").onclick = ()=> window.open("/clock", "_blank");
   $("btnPush").onclick = async ()=>{ await fetch("/api/action", {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify({act:"push"})}); poll(); };
   $("btnPause").onclick = async ()=>{ await fetch("/api/action", {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify({act:"toggle"})}); poll(); };
   $("btnRe").onclick = async ()=>{ await fetch("/api/action", {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify({act:"reconnect"})}); poll(); };
@@ -721,6 +1405,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store, max-age=0")
+        self.send_header("Access-Control-Allow-Origin", "*")
         self.end_headers()
         try:
             self.wfile.write(body)
@@ -730,10 +1415,20 @@ class Handler(BaseHTTPRequestHandler):
     def _json(self, obj, code=200):
         self._send(code, json.dumps(obj, ensure_ascii=False).encode(), "application/json; charset=utf-8")
 
+    def do_OPTIONS(self):
+        self.send_response(204)
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type")
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
     def do_GET(self):
         p = urlparse(self.path).path
         if p in ("/", "/index.html"):
             self._send(200, PAGE.encode("utf-8"), "text/html; charset=utf-8")
+        elif p in ("/clock", "/clock.html"):
+            self._send(200, clock_html().encode("utf-8"), "text/html; charset=utf-8")
         elif p == "/api/state":
             self._json(self.dash.state())
         elif p == "/api/preview.png":
@@ -751,6 +1446,8 @@ class Handler(BaseHTTPRequestHandler):
         try:
             data = json.loads(raw or b"{}")
         except Exception:
+            data = {}
+        if not isinstance(data, dict):
             data = {}
         d = self.dash
         if p == "/api/config":
@@ -773,6 +1470,18 @@ class Handler(BaseHTTPRequestHandler):
                 except Exception as e:
                     d.drop(f"连接失败: {e}")
                 d.wake.set()
+            elif act == "clock":
+                # 时钟页面「投到 MiniToo」：切成大字时钟并立刻推一帧
+                d.update_cfg({"layout": "clock", "mirror": False})
+                ok, err = True, ""
+                try:
+                    d.push_frame()
+                except Exception as e:
+                    ok, err = False, f"{type(e).__name__}: {e}"
+                    d.drop(err)
+                d.wake.set()
+                self._json({"ok": ok, "error": err})
+                return
             elif act == "quit":
                 d.paused = True
                 d.note("收到退出请求, 服务即将停止")
@@ -792,6 +1501,50 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({"ok": True})
             except Exception as e:
                 self._json({"ok": False, "error": str(e)}, 400)
+        elif p == "/api/bright":
+            try:
+                level = int(data.get("level", d.cfg.get("brightness", 100)))
+            except (TypeError, ValueError):
+                level = 100
+            if not d.link:
+                self._json({"ok": False, "error": "还没连上设备", "bright": d.bright})
+                return
+            d._last_bright = level
+            d.cfg["brightness"] = level
+            save_cfg(d.cfg)
+            b = d.send_brightness(level, data.get("channel"))
+            self._json({"ok": True, "bright": b})
+        elif p == "/api/tokens":
+            if data.get("reset"):
+                try:
+                    if os.path.exists(TOKEN_FILE):
+                        os.remove(TOKEN_FILE)
+                except OSError:
+                    pass
+                load_tokens()
+                d.wake.set()
+                self._json({"ok": True, "tokens": TOKEN})
+                return
+            rows = []
+            for r in (data.get("rows") or [])[:80]:
+                if not isinstance(r, dict):
+                    continue
+                name = str(r.get("name", "")).strip()
+                if not name:
+                    continue
+                try:
+                    inp = float(r.get("inp"))
+                except (TypeError, ValueError):
+                    continue
+                try:
+                    out = float(r["out"]) if r.get("out") not in (None, "") else None
+                except (TypeError, ValueError):
+                    out = None
+                cur = "CNY" if str(r.get("cur", "USD")).upper() == "CNY" else "USD"
+                rows.append({"name": name[:24], "inp": inp, "out": out, "cur": cur})
+            t = save_tokens(rows, data.get("date"))
+            d.wake.set()
+            self._json({"ok": True, "tokens": t})
         else:
             self._send(404, b"not found", "text/plain")
 
@@ -851,7 +1604,7 @@ def main():
     except ImportError:
         print("提示: 未装 psutil, 只显示时间日期 (python -m pip install psutil)")
 
-    dash = Dash(DEFAULT_CFG)
+    dash = Dash(load_cfg())
     Handler.dash = dash
     th = threading.Thread(target=dash.loop, daemon=True)
     th.start()

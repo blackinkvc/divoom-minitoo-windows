@@ -1,0 +1,242 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MiniToo 时钟</title>
+<style>
+:root{
+  --bg:#07080b; --fg:#f3f6fa; --dim:#5c6373; --acc:#4ade80; --line:#191d26;
+}
+[data-theme="light"]{--bg:#f3f4f7;--fg:#14161a;--dim:#8b919c;--acc:#0f766e;--line:#dfe1e7}
+[data-theme="amber"]{--bg:#0c0803;--fg:#ffd9a0;--dim:#8a6a3c;--acc:#ff9f43;--line:#241708}
+[data-theme="ocean"]{--bg:#04101a;--fg:#dff4ff;--dim:#4a7b99;--acc:#38bdf8;--line:#0e2536}
+
+*{box-sizing:border-box}
+html,body{height:100%;margin:0;background:var(--bg);color:var(--fg);overflow:hidden}
+body{
+  display:flex;align-items:center;justify-content:center;
+  font-family:"Cascadia Mono",Consolas,"SF Mono",ui-monospace,Menlo,monospace;
+  transition:background .35s ease,color .35s ease;
+  cursor:none;user-select:none;
+}
+body.show{cursor:default}
+
+.stage{text-align:center;padding:0 2vw}
+
+.clock{
+  display:flex;align-items:baseline;justify-content:center;gap:.01em;
+  font-size:min(23vw,42vh);line-height:.94;font-weight:600;
+  letter-spacing:-.045em;font-variant-numeric:tabular-nums;
+}
+.clock .sep{
+  display:inline-flex;flex-direction:column;justify-content:center;gap:.15em;
+  align-self:center;padding:0 .11em;transform:translateY(-.07em);
+  animation:pulse 2s ease-in-out infinite;
+}
+.clock .sep i{
+  width:.09em;height:.09em;border-radius:.02em;background:currentColor;
+  display:block;opacity:.5;
+}
+@keyframes pulse{0%,100%{opacity:.35}50%{opacity:.9}}
+
+.sec{
+  font-size:min(5.6vw,8.6vh);color:var(--acc);font-weight:500;
+  margin-left:.16em;margin-bottom:.1em;align-self:flex-end;
+  font-variant-numeric:tabular-nums;letter-spacing:0;
+  transition:opacity .2s;
+}
+body[data-sec="0"] .sec{display:none}
+
+.date{
+  margin-top:1.4vh;font-size:min(2.1vw,3.1vh);color:var(--dim);
+  letter-spacing:.3em;text-indent:.3em;
+  font-family:"Segoe UI","PingFang SC",system-ui,sans-serif;font-weight:400;
+}
+body[data-date="0"] .date{display:none}
+
+.digit{display:inline-block;will-change:transform,opacity}
+.digit.tick{animation:tick .26s ease-out}
+@keyframes tick{
+  0%{transform:translateY(-.055em);opacity:.55}
+  100%{transform:translateY(0);opacity:1}
+}
+
+/* 顶部控制条：3 秒不动自动淡出 */
+.bar{
+  position:fixed;left:0;right:0;top:0;display:flex;align-items:center;gap:8px;
+  padding:10px 14px;font-size:12px;letter-spacing:0;
+  background:linear-gradient(var(--bg),transparent);
+  opacity:0;transform:translateY(-6px);pointer-events:none;
+  transition:opacity .25s,transform .25s;
+}
+body.show .bar{opacity:1;transform:none;pointer-events:auto}
+.bar .tag{color:var(--dim);letter-spacing:.12em;text-transform:uppercase;font-size:10px}
+.bar .sp{flex:1}
+button{
+  font:inherit;font-size:11.5px;color:var(--fg);background:transparent;
+  border:1px solid var(--line);border-radius:7px;padding:5px 10px;cursor:pointer;
+  transition:.15s;white-space:nowrap;
+}
+button:hover{border-color:var(--dim)}
+button.on{border-color:var(--acc);color:var(--acc)}
+#msg{color:var(--dim);font-size:11px;min-width:120px;text-align:right}
+#msg.ok{color:var(--acc)}
+#msg.err{color:#ff8f9f}
+
+.hintline{
+  position:fixed;bottom:14px;left:0;right:0;text-align:center;
+  color:var(--dim);font-size:10.5px;letter-spacing:.18em;
+  opacity:0;transition:opacity .25s;
+}
+body.show .hintline{opacity:.55}
+</style>
+</head>
+<body data-theme="dark" data-sec="1" data-date="1">
+
+<div class="bar">
+  <span class="tag">MiniToo Clock</span>
+  <button id="bTheme">主题 · 暗</button>
+  <button id="bSec">秒 · 开</button>
+  <button id="bH12">24 小时</button>
+  <button id="bDate">日期 · 开</button>
+  <div class="sp"></div>
+  <span id="msg"></span>
+  <button id="bPush">投到 MiniToo</button>
+  <button id="bFull">全屏</button>
+</div>
+
+<div class="stage">
+  <div class="clock">
+    <span class="digit" id="d0">0</span><span class="digit" id="d1">0</span>
+    <span class="sep"><i></i><i></i></span>
+    <span class="digit" id="d2">0</span><span class="digit" id="d3">0</span>
+    <span class="sec"><span id="d4">0</span><span id="d5">0</span></span>
+  </div>
+  <div class="date" id="date">—</div>
+</div>
+
+<div class="hintline">F 全屏 · S 秒 · D 日期 · T 主题 · H 12/24</div>
+
+<script>
+const $ = id => document.getElementById(id);
+const THEMES = [["dark","暗"],["light","亮"],["amber","琥珀"],["ocean","深海"]];
+const KEY = "minitoo.clock.v1";
+
+const DEF = {theme:"dark", sec:true, date:true, h12:false};
+let st = Object.assign({}, DEF);
+try { st = Object.assign(st, JSON.parse(localStorage.getItem(KEY) || "{}")); } catch(e){}
+
+function persist(){ try{ localStorage.setItem(KEY, JSON.stringify(st)); }catch(e){} }
+
+function paintChrome(){
+  document.body.dataset.theme = st.theme;
+  document.body.dataset.sec = st.sec ? "1" : "0";
+  document.body.dataset.date = st.date ? "1" : "0";
+  const name = (THEMES.find(t => t[0] === st.theme) || THEMES[0])[1];
+  $("bTheme").textContent = "主题 · " + name;
+  $("bSec").textContent = "秒 · " + (st.sec ? "开" : "关");
+  $("bSec").classList.toggle("on", st.sec);
+  $("bDate").textContent = "日期 · " + (st.date ? "开" : "关");
+  $("bDate").classList.toggle("on", st.date);
+  $("bH12").textContent = st.h12 ? "12 小时" : "24 小时";
+  $("bH12").classList.toggle("on", st.h12);
+}
+
+function setDigit(id, ch){
+  const el = $(id);
+  if (el.textContent === ch) return;
+  el.textContent = ch;
+  el.classList.remove("tick");
+  void el.offsetWidth;          // 强制回流，动画才能重播
+  el.classList.add("tick");
+}
+
+const WEEK = ["日","一","二","三","四","五","六"];
+function pad2(n){ return n < 10 ? "0" + n : "" + n; }
+
+let lastDay = -1;
+function tick(){
+  const now = new Date();
+  let h = now.getHours();
+  if (st.h12) h = (h % 12) || 12;
+  const s = pad2(h) + pad2(now.getMinutes()) + pad2(now.getSeconds());
+  for (let i = 0; i < 6; i++) setDigit("d" + i, s.charAt(i));
+
+  if (st.date && lastDay !== now.getDate()){
+    lastDay = now.getDate();
+    $("date").textContent = now.getFullYear() + " 年 " + (now.getMonth() + 1) + " 月 "
+      + now.getDate() + " 日 · 星期" + WEEK[now.getDay()];
+  }
+}
+
+/* 控制条：鼠标一动就显示，静止 3 秒淡出 */
+let hideTm = null;
+function wake(){
+  document.body.classList.add("show");
+  clearTimeout(hideTm);
+  hideTm = setTimeout(() => document.body.classList.remove("show"), 3000);
+}
+addEventListener("mousemove", wake);
+addEventListener("mousedown", wake);
+addEventListener("keydown", wake);
+wake();
+
+function msg(t, kind){
+  const el = $("msg");
+  el.textContent = t;
+  el.className = kind || "";
+  clearTimeout(msg._tm);
+  msg._tm = setTimeout(() => { el.textContent = ""; el.className = ""; }, 4000);
+}
+
+/* 投送到副屏：走看板服务的 /api/action，纯文本 body 避免跨域预检 */
+async function pushDevice(){
+  const base = location.protocol.indexOf("http") === 0 ? "" : "http://127.0.0.1:17865";
+  $("bPush").disabled = true;
+  msg("正在投送…");
+  try{
+    const r = await fetch(base + "/api/action", {
+      method: "POST",
+      headers: {"Content-Type": "text/plain"},
+      body: JSON.stringify({act: "clock"})
+    });
+    const j = await r.json();
+    if (j.ok) msg("已投送到 MiniToo", "ok");
+    else msg("投送失败：" + (j.error || "看板服务未连接设备"), "err");
+  }catch(e){
+    msg("没找到看板服务 · 先双击 MiniToo 看板", "err");
+  }finally{
+    $("bPush").disabled = false;
+  }
+}
+
+$("bTheme").onclick = () => {
+  const i = THEMES.findIndex(t => t[0] === st.theme);
+  st.theme = THEMES[(i + 1) % THEMES.length][0];
+  paintChrome(); persist();
+};
+$("bSec").onclick = () => { st.sec = !st.sec; paintChrome(); persist(); tick(); };
+$("bDate").onclick = () => { st.date = !st.date; paintChrome(); persist(); lastDay = -1; tick(); };
+$("bH12").onclick = () => { st.h12 = !st.h12; paintChrome(); persist(); tick(); };
+$("bPush").onclick = pushDevice;
+$("bFull").onclick = () => {
+  if (document.fullscreenElement) document.exitFullscreen();
+  else document.documentElement.requestFullscreen().catch(() => {});
+};
+
+addEventListener("keydown", ev => {
+  const k = ev.key.toLowerCase();
+  if (k === "f") $("bFull").click();
+  else if (k === "s") $("bSec").click();
+  else if (k === "d") $("bDate").click();
+  else if (k === "t") $("bTheme").click();
+  else if (k === "h") $("bH12").click();
+});
+
+paintChrome();
+tick();
+setInterval(tick, 200);
+</script>
+</body>
+</html>
