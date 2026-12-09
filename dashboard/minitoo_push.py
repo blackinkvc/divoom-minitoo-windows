@@ -94,6 +94,7 @@ class RfcommLink:
         self.sock.connect((mac, channel))
         self.dec = Decoder()
         self.queue = deque()
+        self.on_frame = None          # 设备主动发来的每一帧(含按键/摇杆事件)都会回调
 
     def send(self, data: bytes):
         self.sock.sendall(data)
@@ -106,6 +107,11 @@ class RfcommLink:
         if not data:
             raise ConnectionError("设备断开连接")
         for raw in self.dec.feed(data):
+            if self.on_frame:
+                try:
+                    self.on_frame(raw)
+                except Exception:
+                    pass
             if raw[3:6] == HEARTBEAT_PREFIX:
                 continue
             self.queue.append(raw)
@@ -139,6 +145,7 @@ class SerialLink:
                                  timeout=0.05, write_timeout=5)
         self.dec = Decoder()
         self.queue = deque()
+        self.on_frame = None
 
     def send(self, data: bytes):
         n = self.ser.write(data)
@@ -150,6 +157,11 @@ class SerialLink:
         n = self.ser.in_waiting
         if n:
             for raw in self.dec.feed(self.ser.read(n)):
+                if self.on_frame:
+                    try:
+                        self.on_frame(raw)
+                    except Exception:
+                        pass
                 if raw[3:6] == HEARTBEAT_PREFIX:
                     continue
                 self.queue.append(raw)

@@ -31,7 +31,7 @@ from collections import deque
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib import request as urlreq
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageFont, ImageOps
 
@@ -118,6 +118,8 @@ THEMES = {
 LABELS = {"cpu": "CPU", "mem": "MEM", "disk": "DSK", "bat": "BAT"}
 ORDER = ["cpu", "mem", "disk", "bat"]
 LAYOUTS = ["standard", "clock", "minimal", "wall", "price", "token"]
+LAY_SHORT = {"standard": "标准", "clock": "大字时钟", "minimal": "极简",
+             "wall": "指标墙", "price": "价格牌", "token": "Token 单价"}
 
 # 涨红跌绿（国内习惯）, 不用欧美那套
 UP = (255, 92, 92)
@@ -177,9 +179,23 @@ DEFAULT_CFG = {
     "mirror_sharp": True,
     "fx": 7.20,                    # USD -> CNY
     "prices": DEFAULT_PRICES,
+    "keymap": {},                  # 摇杆/按键绑定: {"next":"8b:0100...","prev":"..."}
+    "keys_on": True,               # 按键接管总开关
+    "setup_done": False,           # 首次运行引导是否走完
 }
 
 CFG_KEYS = set(DEFAULT_CFG.keys())
+
+# 摇杆/按键能绑的动作
+KEY_ACTS = {
+    "prev": "上一张卡片",
+    "next": "下一张卡片",
+    "toggle": "暂停/继续",
+    "bright_up": "亮度 +25",
+    "bright_down": "亮度 −25",
+    "mirror": "屏幕直投开关",
+    "push": "立刻推送一帧",
+}
 
 
 def _norm(k, v):
@@ -229,8 +245,15 @@ def _norm(k, v):
                             "value": str(it.get("value", "")).strip()[:12],
                             "change": max(-100.0, min(100.0, chg))})
             return out
+        if k == "keymap":
+            out = {}
+            if isinstance(v, dict):
+                for act, sig in v.items():
+                    if act in KEY_ACTS and isinstance(sig, str) and 3 <= len(sig) <= 96:
+                        out[act] = sig.lower()
+            return out
         if k in ("mirror", "mirror_stretch", "mirror_sharp",
-                 "show_sec", "show_date", "show_week", "bg"):
+                 "show_sec", "show_date", "show_week", "bg", "keys_on", "setup_done"):
             return bool(v)
     except (TypeError, ValueError):
         return DEFAULT_CFG[k]
@@ -706,17 +729,22 @@ def friendly_error(why):
     return s if len(s) <= 80 else s[:78] + "…"
 
 
-def clock_html():
-    for p in (os.path.join(RES, "clock.html"), os.path.join(HERE, "clock.html")):
+def page_of(name, title=""):
+    """从 exe 内嵌资源或源码目录读静态页。"""
+    for p in (os.path.join(RES, name), os.path.join(HERE, name)):
         try:
             with open(p, encoding="utf-8") as f:
                 return f.read()
         except OSError:
             continue
-    return ("<!doctype html><meta charset='utf-8'><body style='background:#07080b;"
-            "color:#f3f6fa;font-family:monospace;display:flex;height:100vh;"
-            "align-items:center;justify-content:center'>clock.html 缺失, "
-            "请从压缩包里重新解压</body>")
+    return ("<!doctype html><meta charset='utf-8'><body style='background:#0b0d12;"
+            "color:#e6e8ee;font:14px system-ui;display:flex;height:100vh;"
+            "align-items:center;justify-content:center'>" +
+            (title or name) + " 缺失，请从压缩包里重新解压</body>")
+
+
+def clock_html():
+    return page_of("clock.html", "时钟页")
 
 
 # ---------------- 看板服务 ----------------
@@ -738,6 +766,9 @@ class Dash:
         self.last_img = None
         self.bright = {"ask": None, "ack": None, "ch": "-", "at": ""}
         self._last_bright = None
+        self.events = deque(maxlen=24)          # 设备主动发来的帧(按键/摇杆/播报)
+        self.events_n = 0
+        self.learn = {"act": None, "until": 0.0, "sig": None, "err": ""}
         load_tokens()
 
     # -- 日志 --
@@ -772,9 +803,113 @@ class Dash:
         else:
             self.link = mp.RfcommLink(cfg["mac"], cfg["channel"])
             self.transport = f"RFCOMM ch{cfg['channel']}"
+        self.link.on_frame = self.on_frame
         self.note(f"已连接 · {self.transport}", "ok")
         self.error = None
         self.send_brightness(cfg["brightness"])
+
+    # -- 设备按键 / 摇杆 --
+    @staticmethod
+    def frame_sig(raw):
+        """把设备帧压成一个可比对的签名，用来认「同一个键」。"""
+        if len(raw) >= 8 and raw[3] == 0x04 and raw[5] == 0x55:
+            return "%02x:%s" % (raw[4], bytes(raw[6:-3]).hex())
+        if len(raw) >= 8:
+            return "raw:%s" % bytes(raw[3:-3]).hex()
+        return ""
+
+    def on_frame(self, raw):
+        """设备主动发来的每一帧都走这里：先记录，再看是不是按键。"""
+        try:
+            op = raw[3] if len(raw) > 3 else 0
+            sig = self.frame_sig(raw)
+            self.events_n += 1
+            if op not in (0x8B, 0xBD, 0x32) or len(raw) > 9:
+                self.events.appendleft({
+                    "t": datetime.now().strftime("%H:%M:%S"),
+                    "op": "%02x" % op,
+                    "hex": raw.hex(" ")[:60],
+                    "sig": sig,
+                })
+            # 推图/亮度的回包是程序自己触发的，不当按键
+            if op in (0x8B, 0xBD, 0x32) or not sig:
+                return
+            lm = self.learn
+            if lm["act"] and time.monotonic() < lm["until"]:
+                act = lm["act"]
+                with self.lock:
+                    km = dict(self.cfg.get("keymap") or {})
+                    km[act] = sig
+                    self.cfg["keymap"] = km
+                    save_cfg(dict(self.cfg))
+                lm.update({"act": None, "sig": sig, "err": ""})
+                self.note(f"已学习「{KEY_ACTS.get(act, act)}」→ {sig}", "ok")
+                return
+            if not self.cfg.get("keys_on", True):
+                return
+            km = self.cfg.get("keymap") or {}
+            for act, bound in km.items():
+                if bound and bound == sig:
+                    self.note(f"设备按键 → {KEY_ACTS.get(act, act)}")
+                    self.do_action(act)
+                    break
+        except Exception:
+            pass      # 设备回调里绝不能抛: 抛了会把推送线程带崩
+
+    def do_action(self, act):
+        if act == "prev":
+            self.step_layout(-1, "设备按键")
+        elif act == "next":
+            self.step_layout(1, "设备按键")
+        elif act == "toggle":
+            self.paused = not self.paused
+            self.note("已暂停" if self.paused else "已继续")
+            if not self.paused:
+                self.wake.set()
+        elif act in ("bright_up", "bright_down"):
+            lv = self.cfg.get("brightness", 100) + (25 if act == "bright_up" else -25)
+            lv = max(0, min(100, lv))
+            self.cfg["brightness"] = lv
+            self._last_bright = lv
+            save_cfg(dict(self.cfg))
+            self.send_brightness(lv)
+        elif act == "mirror":
+            self.update_cfg({"mirror": not self.cfg.get("mirror")})
+        elif act == "push":
+            self.wake.set()
+
+    def step_layout(self, delta, src=""):
+        """上一张 / 下一张卡片，切完立刻推一帧，保证跟手。"""
+        with self.lock:
+            if self.cfg.get("mirror"):
+                self.cfg["mirror"] = False
+                self.note("屏幕直投占着屏，先切回看板")
+            cur = self.cfg.get("layout") or "standard"
+            i = LAYOUTS.index(cur) if cur in LAYOUTS else 0
+            nxt = LAYOUTS[(i + delta) % len(LAYOUTS)]
+            self.cfg["layout"] = nxt
+            save_cfg(dict(self.cfg))
+        self.note(f"{src or '切换'} → {LAY_SHORT.get(nxt, nxt)}")
+        self.wake.set()
+        threading.Thread(target=self._push_quiet, daemon=True).start()
+        return nxt
+
+    def _push_quiet(self):
+        try:
+            self.push_frame()
+        except Exception as e:
+            self.drop(f"{type(e).__name__}: {e}")
+
+    def learn_start(self, act):
+        if act not in KEY_ACTS:
+            return {"ok": False, "error": "未知动作"}
+        self.learn = {"act": act, "until": time.monotonic() + 25, "sig": None, "err": ""}
+        self.note(f"学习「{KEY_ACTS[act]}」：现在按一下设备上的摇杆/按键", "warn")
+        return {"ok": True, "learn": self.learn}
+
+    def learn_cancel(self):
+        self.learn = {"act": None, "until": 0.0, "sig": None, "err": ""}
+        return {"ok": True}
 
     def send_brightness(self, level, channel=None, read_ack=True):
         """下发亮度并读设备回执。
@@ -863,10 +998,12 @@ class Dash:
                     RUNTIME["token_i"] += 1
             return r
 
-    def preview_png(self):
+    def preview_png(self, layout=None):
         with self.lock:
             cfg = dict(self.cfg)
         with self._push_lock:
+            if layout and layout in LAYOUTS:
+                return png_of(render(dict(cfg, layout=layout, mirror=False), self.snap))
             if cfg.get("mirror") and self.last_img is not None:
                 return png_of(self.last_img)
             return png_of(render(cfg, self.snap))
@@ -879,6 +1016,11 @@ class Dash:
                 "frames": self.frames, "last": self.last, "error": self.error,
                 "bright": self.bright,
                 "tokens": TOKEN,
+                "events": list(self.events)[:12], "events_n": self.events_n,
+                "keyacts": KEY_ACTS, "layshort": LAY_SHORT,
+                "learn": {"act": self.learn["act"],
+                          "left": max(0, round(self.learn["until"] - time.monotonic())),
+                          "sig": self.learn["sig"]},
                 "log": list(self.log)[:24]}
 
     # -- 主循环 --
@@ -926,6 +1068,10 @@ html,body{margin:0;background:#0b0d12;color:#e6e8ee;
   border:1px solid #242a37;white-space:nowrap}
 .badge.ok{color:#6fe0a2;border-color:#1f6b43;background:#10241a}
 .badge.err{color:#ffb0bd;border-color:#6b3040;background:#211318}
+.topbar button{padding:5px 12px;font-size:12px}
+.topbar .nav{display:flex}
+.topbar .nav button:first-child{border-radius:9px 0 0 9px}
+.topbar .nav button:last-child{border-radius:0 9px 9px 0;border-left:0}
 .app{display:grid;grid-template-columns:344px minmax(0,1fr);gap:14px;padding:14px;max-width:1240px;margin:0 auto}
 .card{background:#141821;border:1px solid #242a37;border-radius:14px;padding:14px}
 .card+.card{margin-top:14px}
@@ -1007,7 +1153,14 @@ footer{color:#5a6070;font-size:11px;margin-top:14px;text-align:center}
   <span class="badge" id="devBadge">设备检测中…</span>
   <span class="badge" id="brightBadge">亮度 —</span>
   <div class="sp"></div>
-  <button id="btnClock" style="padding:5px 12px">打开时钟页面</button>
+  <div class="nav">
+    <button id="btnPrev" title="上一张卡片（键盘 ←）">◀ 上一张</button>
+    <button id="btnNext" title="下一张卡片（键盘 →）">下一张 ▶</button>
+  </div>
+  <button id="btnClock" title="全屏时钟页">时钟</button>
+  <button id="btnGuide" title="使用说明">引导</button>
+  <button id="btnReload" title="刷新页面（F5），不会断设备">刷新</button>
+  <button id="btnQuitTop" class="danger" title="结束看板服务">退出</button>
 </div>
 <div class="app">
   <aside>
@@ -1111,6 +1264,28 @@ footer{color:#5a6070;font-size:11px;margin-top:14px;text-align:center}
       </div>
 
       <div class="card sec">
+        <h3>设备按键与摇杆 <span class="sub">拨一下摇杆就能换卡片</span></h3>
+        <div class="row"><label>接管</label>
+          <label class="switch"><input type="checkbox" id="keys_on"/> 让设备按键控制看板</label>
+          <span class="val" id="evN">0 帧</span>
+        </div>
+        <div class="row"><label>绑定</label>
+          <select id="keyAct"></select>
+          <button id="keyLearn" class="primary" style="flex:none;padding:6px 12px">学习</button>
+        </div>
+        <div class="bs" id="learnState">选一个动作 → 点学习 → 20 秒内拨一下摇杆或按一下键。</div>
+        <div class="row" style="margin-top:6px"><label>已绑</label>
+          <div class="bs" id="keyMap" style="flex:1;margin-top:0">还没绑定任何按键</div>
+          <button id="keyClear" style="flex:none;padding:6px 10px">清除</button>
+        </div>
+        <details style="margin-top:8px">
+          <summary style="cursor:pointer;color:#7c8496;font-size:11.5px">最近收到的设备信号（诊断用）</summary>
+          <div class="log" id="evLog" style="height:104px;margin-top:6px"></div>
+        </details>
+        <div class="hint">有些固件不发按键信号（它在本地就把画面切走了）。那种情况用顶部 <b>上一张 / 下一张</b>，或键盘 <b>← →</b>，效果一样。</div>
+      </div>
+
+      <div class="card sec">
         <h3>Token 单价 <span class="sub" id="tdate">—</span></h3>
         <div class="row"><label>汇率</label><input type="number" id="fx" step="0.01" min="1" max="20"/><span class="hint" style="flex:1">1 USD = ? CNY</span></div>
         <div class="tblwrap">
@@ -1153,7 +1328,27 @@ const LAYOUTS = [["standard","标准（时间+指标）"],["clock","大字时钟
 const LAYNAME = {};  LAYOUTS.forEach(p => LAYNAME[p[0]] = p[1]);
 const THEMES = [["dark","暗黑"],["ocean","深海"],["amber","暖橙"],["mono","纯黑"],["light","浅色"]];
 const METRICS = [["cpu","CPU"],["mem","内存"],["disk","磁盘"],["bat","电量"]];
-let CFG = {}, TOK = {date:"", rows:[]}, lastPng = 0, saveTm = null;
+let CFG = {}, TOK = {date:"", rows:[]}, lastPng = 0, saveTm = null, KEYACTS = {};
+
+async function act(a){
+  await fetch("/api/action", {method:"POST", headers:{"Content-Type":"application/json"},
+    body: JSON.stringify({act:a})});
+  poll();
+  setTimeout(()=>refreshPreview(true), 700);
+  setTimeout(()=>refreshPreview(true), 2200);
+}
+
+async function quitApp(){
+  if(!confirm("退出后副屏会停在最后一帧，需要重新双击快捷方式才能恢复推送。确定退出？")) return;
+  try{
+    await fetch("/api/action", {method:"POST", headers:{"Content-Type":"application/json"},
+      body: JSON.stringify({act:"quit"})});
+  }catch(e){}
+  document.body.innerHTML = '<div style="display:flex;height:100vh;align-items:center;justify-content:center;'
+    + 'flex-direction:column;gap:10px;color:#8b93a7;font-size:14px">'
+    + '<div style="font-size:18px;color:#e6e8ee">服务已退出</div>'
+    + '<div>可以关掉这个页面了。重新双击桌面快捷方式即可再次启用。</div></div>';
+}
 
 function fillSelect(el, arr){ el.innerHTML = arr.map(([v,t])=>`<option value="${v}">${t}</option>`).join(""); }
 function esc(s){ return String(s == null ? "" : s).replace(/&/g,"&amp;").replace(/"/g,"&quot;").replace(/</g,"&lt;"); }
@@ -1224,6 +1419,7 @@ function apply(c){
   $("mirror").checked = !!c.mirror; $("mirror_area").value = c.mirror_area || "";
   $("mirror_fps").value = c.mirror_fps; $("mirror_quality").value = c.mirror_quality;
   $("mirror_stretch").checked = !!c.mirror_stretch; $("mirror_sharp").checked = !!c.mirror_sharp;
+  $("keys_on").checked = c.keys_on !== false;
   fillMetrics(c.metrics || []);
   fillPrices(c.prices || []);
   syncVals(); togglePort();
@@ -1304,6 +1500,33 @@ function renderStatus(s){
   $("btnPause").textContent = s.paused ? "继续" : "暂停";
   $("btnPause").className = s.paused ? "on" : "";
   $("log").innerHTML = (s.log||[]).map(e=>`<div class="${e.kind}"><span class="t">${e.t}</span>${e.msg}</div>`).join("");
+  renderKeys(s);
+}
+
+function renderKeys(s){
+  const ev = s.events || [], acts = s.keyacts || {};
+  $("evN").textContent = (s.events_n || 0) + " 帧";
+  $("keys_on").checked = s.cfg.keys_on !== false;
+  const lm = s.learn || {};
+  if(lm.act){
+    $("learnState").className = "bs";
+    $("learnState").textContent = "正在听「" + (acts[lm.act]||lm.act) + "」… 还剩 "
+      + lm.left + " 秒，去拨一下摇杆 / 按一下键";
+  } else if(lm.sig){
+    $("learnState").className = "bs ok";
+    $("learnState").textContent = "已学会：" + lm.sig;
+  } else {
+    $("learnState").className = "bs";
+    $("learnState").textContent = "选一个动作 → 点学习 → 20 秒内拨一下摇杆或按一下键。";
+  }
+  const km = s.cfg.keymap || {}, ks = Object.keys(km);
+  $("keyMap").className = "bs";
+  $("keyMap").innerHTML = ks.length
+    ? ks.map(k=>`${acts[k]||k} = ${km[k]}`).join("<br/>")
+    : "还没绑定任何按键";
+  $("evLog").innerHTML = ev.length
+    ? ev.map(e=>`<div><span class="t">${e.t}</span>op ${e.op} · ${e.hex}</div>`).join("")
+    : '<div style="color:#5a6070">还没收到设备主动发来的信号</div>';
 }
 
 async function poll(){
@@ -1317,7 +1540,7 @@ async function poll(){
 async function boot(){
   fillSelect($("layout"), LAYOUTS); fillSelect($("theme"), THEMES);
   const s = await (await fetch("/api/state")).json();
-  CFG = s.cfg; apply(CFG); fillTokens(s.tokens); renderStatus(s);
+  CFG = s.cfg; KEYACTS = s.keyacts || {}; apply(CFG); fillTokens(s.tokens); renderStatus(s);
 
   ["layout","theme","show_sec","show_date","show_week","transport","bg",
    "bright_channel","mirror","mirror_stretch","mirror_sharp"].forEach(id=>{
@@ -1373,17 +1596,42 @@ async function boot(){
   $("priceSave").onclick = save;
 
   $("btnClock").onclick = ()=> window.open("/clock", "_blank");
+  $("btnGuide").onclick = ()=> window.open("/guide", "_blank");
+  $("btnReload").onclick = ()=> { refreshPreview(true); poll(); location.reload(); };
+  $("btnPrev").onclick = ()=> act("prev");
+  $("btnNext").onclick = ()=> act("next");
+  $("btnQuitTop").onclick = quitApp;
+  $("btnQuit").onclick = quitApp;
   $("btnPush").onclick = async ()=>{ await fetch("/api/action", {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify({act:"push"})}); poll(); };
   $("btnPause").onclick = async ()=>{ await fetch("/api/action", {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify({act:"toggle"})}); poll(); };
   $("btnRe").onclick = async ()=>{ await fetch("/api/action", {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify({act:"reconnect"})}); poll(); };
-  $("btnQuit").onclick = async ()=>{
-    if(!confirm("退出后副屏会停在最后一帧，需要重新双击快捷方式才能恢复推送。确定退出？")) return;
-    await fetch("/api/action", {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify({act:"quit"})});
-    document.body.innerHTML = '<div style="display:flex;height:100vh;align-items:center;justify-content:center;'
-      + 'flex-direction:column;gap:10px;color:#8b93a7;font-size:14px">'
-      + '<div style="font-size:18px;color:#e6e8ee">服务已退出</div>'
-      + '<div>可以关掉这个页面了。重新双击桌面快捷方式即可再次启用。</div></div>';
+
+  // 设备按键
+  fillSelect($("keyAct"), Object.entries(KEYACTS));
+  $("keyLearn").onclick = async ()=>{
+    const r = await (await fetch("/api/learn", {method:"POST",
+      headers:{"Content-Type":"application/json"}, body: JSON.stringify({act: $("keyAct").value})})).json();
+    if(!r.ok) alert(r.error || "开始学习失败");
+    poll();
   };
+  $("keyClear").onclick = async ()=>{
+    if(!confirm("清掉所有按键绑定？")) return;
+    await fetch("/api/config", {method:"POST", headers:{"Content-Type":"application/json"},
+      body: JSON.stringify({keymap:{}})});
+    poll();
+  };
+  $("keys_on").addEventListener("change", ()=>{
+    fetch("/api/config", {method:"POST", headers:{"Content-Type":"application/json"},
+      body: JSON.stringify({keys_on: $("keys_on").checked})}).then(poll);
+  });
+
+  // 键盘 ← → 也能切卡片（焦点不在输入框里时）
+  document.addEventListener("keydown", ev=>{
+    const t = ev.target;
+    if(t && /INPUT|SELECT|TEXTAREA/.test(t.tagName)) return;
+    if(ev.key === "ArrowLeft") { ev.preventDefault(); act("prev"); }
+    if(ev.key === "ArrowRight"){ ev.preventDefault(); act("next"); }
+  });
 
   poll(); setInterval(poll, 1200);
 }
@@ -1429,11 +1677,18 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, PAGE.encode("utf-8"), "text/html; charset=utf-8")
         elif p in ("/clock", "/clock.html"):
             self._send(200, clock_html().encode("utf-8"), "text/html; charset=utf-8")
+        elif p in ("/setup", "/setup.html"):
+            self._send(200, page_of("setup.html", "安装引导").encode("utf-8"),
+                       "text/html; charset=utf-8")
+        elif p in ("/guide", "/guide.html"):
+            self._send(200, page_of("guide.html", "使用引导").encode("utf-8"),
+                       "text/html; charset=utf-8")
         elif p == "/api/state":
             self._json(self.dash.state())
         elif p == "/api/preview.png":
+            lay = (parse_qs(urlparse(self.path).query).get("layout") or [None])[0]
             try:
-                self._send(200, self.dash.preview_png(), "image/png")
+                self._send(200, self.dash.preview_png(lay), "image/png")
             except Exception as e:
                 self._json({"error": str(e)}, 500)
         else:
@@ -1462,8 +1717,59 @@ class Handler(BaseHTTPRequestHandler):
                 if not d.paused:
                     d.wake.set()
             elif act == "push":
+                ok, err = True, ""
+                try:
+                    d.push_frame()
+                except Exception as e:
+                    ok, err = False, f"{type(e).__name__}: {e}"
+                    d.drop(err)
                 d.wake.set()
-                threading.Thread(target=self._safe_push, daemon=True).start()
+                self._json({"ok": ok, "error": err})
+                return
+            elif act in ("next", "prev"):
+                lay = d.step_layout(1 if act == "next" else -1, "网页按钮")
+                self._json({"ok": True, "layout": lay})
+                return
+            elif act == "test":
+                ok, err = True, ""
+                try:
+                    d.connect()
+                    time.sleep(0.2)
+                    d.push_frame()
+                except Exception as e:
+                    ok = False
+                    err = friendly_error(f"{type(e).__name__}: {e}")
+                    d.drop(f"{type(e).__name__}: {e}")
+                d.wake.set()
+                self._json({"ok": ok, "error": err, "transport": d.transport,
+                            "bright": d.bright})
+                return
+            elif act == "ports":
+                ports = []
+                err = ""
+                try:
+                    from serial.tools import list_ports
+                    for it in list_ports.comports():
+                        ports.append({"port": it.device, "desc": it.description or ""})
+                except Exception as e:
+                    err = f"{type(e).__name__}: {e}"
+                self._json({"ok": bool(ports), "ports": ports, "error": err})
+                return
+            elif act == "bluetooth":
+                if not IS_WIN:
+                    self._json({"ok": False, "error": "这条只在 Windows 上有效"})
+                    return
+                try:
+                    subprocess.Popen(["cmd", "/c", "start", "", "ms-settings:bluetooth"],
+                                     close_fds=True)
+                    self._json({"ok": True})
+                except Exception as e:
+                    self._json({"ok": False, "error": str(e)})
+                return
+            elif act in ("shortcut", "autostart"):
+                ok, err, path = make_shortcut(autostart=(act == "autostart"))
+                self._json({"ok": ok, "error": err, "path": path})
+                return
             elif act == "reconnect":
                 try:
                     d.connect()
@@ -1484,11 +1790,48 @@ class Handler(BaseHTTPRequestHandler):
                 return
             elif act == "quit":
                 d.paused = True
+                d.stop.set()
                 d.note("收到退出请求, 服务即将停止")
+                try:
+                    save_cfg(d.cfg)
+                except Exception:
+                    pass
                 self._json({"ok": True, "bye": True})
-                threading.Thread(target=self.server.shutdown, daemon=True).start()
+
+                def _bye(srv=self.server, dash=d):
+                    try:
+                        srv.shutdown()
+                    except Exception:
+                        pass
+                    try:
+                        srv.server_close()
+                    except Exception:
+                        pass
+                    try:
+                        if dash.link:
+                            dash.link.close()
+                    except Exception:
+                        pass
+                    time.sleep(0.8)
+                    os._exit(0)      # 浏览器还挂着长连接时, 靠这个走干净
+                threading.Thread(target=_bye, daemon=True).start()
                 return
             self._json({"ok": True, "paused": d.paused})
+        elif p == "/api/learn":
+            if data.get("cancel"):
+                self._json(d.learn_cancel())
+            else:
+                self._json(d.learn_start(str(data.get("act") or "")))
+        elif p == "/api/setup":
+            new = {"setup_done": True}
+            if data.get("layout"):
+                new["layout"] = data.get("layout")
+            for k in ("mac", "transport", "serial_port", "channel", "brightness"):
+                if data.get(k) not in (None, ""):
+                    new[k] = data.get(k)
+            d.update_cfg(new)
+            d.wake.set()
+            self._json({"ok": True, "cfg": d.cfg})
         elif p == "/api/bg":
             try:
                 b64 = data.get("data", "")
@@ -1555,6 +1898,50 @@ class Handler(BaseHTTPRequestHandler):
             self.dash.drop(f"{type(e).__name__}: {e}")
 
 
+IS_WIN = os.name == "nt"
+
+
+def _launch_target():
+    """快捷方式要指向谁：exe 版就是自己，源码版是 pythonw + 脚本。"""
+    if getattr(sys, "frozen", False):
+        return os.path.abspath(sys.executable), "", HERE
+    pyw = os.path.join(os.path.dirname(sys.executable), "pythonw.exe")
+    if not os.path.exists(pyw):
+        pyw = sys.executable
+    return pyw, '"{0}"'.format(os.path.join(HERE, "minitoo_web.py")), HERE
+
+
+def make_shortcut(autostart=False):
+    """桌面快捷方式 / 开机启动项。返回 (ok, error, path)。"""
+    if not IS_WIN:
+        return False, "只在 Windows 上支持", ""
+    target, args, work = _launch_target()
+    icon = target if target.lower().endswith(".exe") else sys.executable
+    name = "MiniToo看板.lnk" if autostart else "MiniToo 看板.lnk"
+    folder = "Startup" if autostart else "Desktop"
+    ps = ("$d=[Environment]::GetFolderPath('{f}');"
+          "$p=Join-Path $d '{n}';"
+          "$w=New-Object -ComObject WScript.Shell;"
+          "$s=$w.CreateShortcut($p);"
+          "$s.TargetPath='{t}';"
+          "$s.Arguments='{a}';"
+          "$s.WorkingDirectory='{c}';"
+          "$s.IconLocation='{i},0';"
+          "$s.Description='MiniToo 副屏看板';"
+          "$s.Save();Write-Output $p"
+          ).format(f=folder, n=name, t=target, a=args, c=work, i=icon)
+    try:
+        r = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass",
+                            "-Command", ps],
+                           capture_output=True, text=True, timeout=25,
+                           creationflags=0x08000000)
+        if r.returncode != 0:
+            return False, (r.stderr or r.stdout or "PowerShell 出错").strip()[:200], ""
+        return True, "", (r.stdout or "").strip()
+    except Exception as e:
+        return False, "{0}: {1}".format(type(e).__name__, e), ""
+
+
 def port_in_use(port: int) -> bool:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
         s.settimeout(0.3)
@@ -1572,7 +1959,9 @@ def running_instance(port: int):
         with urlreq.urlopen(f"http://127.0.0.1:{port}/api/state", timeout=0.8) as r:
             data = json.loads(r.read().decode("utf-8"))
         if isinstance(data, dict) and "cfg" in data and "frames" in data:
-            return f"http://127.0.0.1:{port}/"
+            # 引导没走完就继续带他去引导
+            tail = "" if (data.get("cfg") or {}).get("setup_done") else "setup"
+            return f"http://127.0.0.1:{port}/{tail}"
     except Exception:
         pass
     return None
@@ -1587,6 +1976,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--port", type=int, default=17865)
     ap.add_argument("--no-open", action="store_true")
+    ap.add_argument("--setup", action="store_true", help="打开安装引导")
     a = ap.parse_args()
 
     # 已经在跑: 直接开浏览器, 不再起第二个实例
@@ -1627,10 +2017,15 @@ def main():
         raise SystemExit("找不到可用端口, 用 --port 指定")
 
     url = f"http://127.0.0.1:{port}/"
+    # 首次运行（或 --setup）先走安装引导，老用户直接进看板
+    first = a.setup or not dash.cfg.get("setup_done")
+    entry = url + "setup" if first else url
     print(f"MiniToo 看板服务已启动: {url}", flush=True)
     print("  浏览器里可以改布局/配色/间隔/亮度, 改完自动推送。Ctrl+C 停止。", flush=True)
+    if first:
+        print("  首次运行: 已打开安装引导 (/setup)，走完就开始用。", flush=True)
     if not a.no_open:
-        threading.Timer(0.8, lambda: webbrowser.open(url)).start()
+        threading.Timer(0.8, lambda: webbrowser.open(entry)).start()
     try:
         srv.serve_forever()
     except KeyboardInterrupt:

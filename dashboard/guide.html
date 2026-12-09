@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1"/>
+<title>MiniToo 看板 · 使用引导</title>
+<style>
+*{box-sizing:border-box}
+html,body{margin:0;background:#0b0d12;color:#e6e8ee;
+  font:13.5px/1.65 system-ui,"Segoe UI","Microsoft YaHei",sans-serif}
+a{color:#7cc4ff;text-decoration:none}
+.wrap{max-width:860px;margin:0 auto;padding:24px 18px 70px}
+.top{display:flex;align-items:center;gap:8px;position:sticky;top:0;z-index:5;
+  background:#0b0d12ee;backdrop-filter:blur(6px);padding:10px 0;margin-bottom:8px;
+  border-bottom:1px solid #1c222e;flex-wrap:wrap}
+.top b{font-size:15px}
+.top .sp{flex:1}
+.btn{background:#1a2130;border:1px solid #2a3342;color:#dfe3ec;border-radius:9px;
+  padding:6px 13px;font:inherit;font-size:12.5px;cursor:pointer}
+.btn:hover{background:#222b3c}
+.btn.p{background:#2a6f9e;border-color:#3d8fd0;color:#fff}
+h2{font-size:15px;margin:28px 0 8px;padding-left:10px;border-left:3px solid #3d8fd0}
+h3{font-size:13.5px;margin:16px 0 6px;color:#cfd6e4}
+p,li{color:#b3bbcb}
+b,strong{color:#e6e8ee}
+ol,ul{padding-left:22px;margin:8px 0}
+li{margin:4px 0}
+.fig{background:#121722;border:1px solid #222a38;border-radius:12px;padding:12px;
+  margin:12px 0;font-size:12.5px;color:#8b93a7;text-align:center}
+.fig img{max-width:100%;image-rendering:pixelated;border-radius:6px;background:#000}
+kbd{background:#1b222f;border:1px solid #2a3342;border-bottom-width:2px;border-radius:5px;
+  padding:1px 6px;font:12px/1.4 ui-monospace,Consolas,monospace;color:#cfd6e4}
+table{width:100%;border-collapse:collapse;margin:10px 0;font-size:12.5px}
+th,td{padding:7px 9px;border-bottom:1px solid #1e2532;text-align:left;vertical-align:top}
+th{color:#8b93a7;font-weight:600;background:#121722}
+td code{background:#151b26;border-radius:4px;padding:1px 5px;font-size:12px;color:#cfd6e4}
+.note{background:#121a24;border:1px solid #24405a;border-radius:10px;padding:10px 13px;
+  margin:12px 0;font-size:12.5px;color:#9fc0da}
+.warn{background:#1f1811;border:1px solid #5a4423;color:#e2c38f}
+.q{font-weight:600;color:#dfe3ec;margin:14px 0 2px;font-size:13px}
+.a{color:#a9b1c3;margin:0 0 4px}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="top">
+    <b>MiniToo 看板 · 使用引导</b>
+    <div class="sp"></div>
+    <button class="btn" onclick="location.href='/'">回看板</button>
+    <button class="btn" onclick="window.open('/clock','_blank')">打开时钟</button>
+    <button class="btn" onclick="location.href='/setup'">重看安装引导</button>
+  </div>
+
+  <p>目标：电脑上的时间、CPU、内存、Token 单价这些东西，花 2 秒推一次到 MiniToo 的 160×128 小屏上；需要时还能把整个电脑画面投过去。</p>
+
+  <h2>1. 打开与关闭</h2>
+  <p>双击 <code>MiniTooDashboard.exe</code>，它会自己在浏览器里打开 <code>http://127.0.0.1:17865/</code>。</p>
+  <table>
+    <tr><th>动作</th><th>怎么做</th></tr>
+    <tr><td>刷新页面</td><td>顶部 <b>刷新</b> 按钮，或 <kbd>F5</kbd>。刷新只是重载页面，不会断设备。</td></tr>
+    <tr><td>关闭服务</td><td>顶部 <b>退出</b> 按钮。退出后进程结束、屏幕停在最后一帧，双击 exe 可再开。</td></tr>
+    <tr><td>只想暂停推送</td><td>左侧 <b>暂停</b>。服务还在，屏不动。</td></tr>
+    <tr><td>再次双击 exe</td><td>不会开第二个实例，只会再开一个标签页指向已在运行的服务。</td></tr>
+  </table>
+  <div class="note warn">先点「退出」再换新 exe，否则旧进程还占着 17865 端口，新来的会以为自己已经在运行、直接把浏览器指向旧服务。</div>
+
+  <h2>2. 六张卡片</h2>
+  <p>卡片就是屏上显示的那一版画面。左侧「模板」里选，或顶部 <b>上一张 / 下一张</b> 轮换。</p>
+  <table>
+    <tr><th>卡片</th><th>内容</th></tr>
+    <tr><td>标准</td><td>大号时间 + 日期/星期 + 2~3 个系统指标条</td></tr>
+    <tr><td>大字时钟</td><td>满屏时间，可选秒、日期</td></tr>
+    <tr><td>极简</td><td>只有时间和一条细指标</td></tr>
+    <tr><td>指标墙</td><td>CPU / 内存 / 磁盘 / 电量 2×2 四宫格</td></tr>
+    <tr><td>价格牌</td><td>自定义列表轮播，涨红跌绿</td></tr>
+    <tr><td>Token 单价</td><td>模型单价轮播，一轮人民币一轮美元</td></tr>
+  </table>
+  <p>五套配色：深色、浅色、暖色、青、紫。觉得屏暗就用浅色，或把「增益」拉到 115–135。</p>
+
+  <h2>3. 摇杆和按键</h2>
+  <p>MiniToo 机身有摇杆和按键。看板程序会把设备发回来的信号接住，绑成你要的动作。</p>
+  <ol>
+    <li>打开看板页面，滚到 <b>设备按键</b> 卡片。</li>
+    <li>在「绑定」下拉里选一个动作（比如 <b>下一张卡片</b>），点 <b>学习</b>。</li>
+    <li>20 秒内拨一下摇杆（或按一下按键）。抓到信号后它会显示「已学习」，并写进配置，重启不丢。</li>
+    <li>之后拨同一个方向就是同一个动作。要换就在下拉里重选、重新学。</li>
+  </ol>
+  <div class="note">如果点了学习、拨了摇杆，事件列表一直是空的，说明你这台固件不发按键信号（它在本地就把画面切走了）。那种情况用页面上的 <b>上一张 / 下一张</b> 按钮，或键盘 <kbd>←</kbd> <kbd>→</kbd>，效果一样。</div>
+  <p>能绑的动作：上一张卡片、下一张卡片、暂停/继续、亮度 ±25、屏幕直投开关、立刻推送一帧。</p>
+
+  <h2>4. 亮度与「不够亮」</h2>
+  <p>亮度下发后会读设备回执，页面「亮度」卡片里显示 <code>设备回执 100</code> 才算真的生效。</p>
+  <ul>
+    <li><b>面板上限</b>：这块 IPS 屏满亮约 250–300 nit，比手机暗一大截，100% 已经是天花板。</li>
+    <li><b>通道</b>：自动 → 不行就只用 JSON。回执一直不出现说明这条通道被固件忽略。</li>
+    <li><b>补发</b>：推图后固件可能把背光拉回默认，默认每 20 帧补发一次。</li>
+    <li><b>增益</b>：只提亮画面内容，不动背光。深色卡片发灰时最有效。</li>
+  </ul>
+
+  <h2>5. 屏幕直投</h2>
+  <p>勾上「屏幕直投」就顶替看板，把电脑画面投到副屏；关掉自动回看板。</p>
+  <ul>
+    <li><b>区域</b>：留空 = 整个桌面；或填 <code>x,y,w,h</code> 只投一块，按<b>物理像素</b>算（高 DPI 屏别用逻辑像素）。</li>
+    <li><b>帧率</b>：0.5–3 fps。蓝牙带宽就这么多，1 fps 左右最稳。</li>
+    <li><b>文字更清楚</b>：开锐化，代价是字节变大、帧率要降一点。</li>
+  </ul>
+
+  <h2>6. 时钟页面</h2>
+  <p>顶部「打开时钟」或直接访问 <code>/clock</code>。全屏大时钟，适合放在副显示器上。</p>
+  <p>快捷键：<kbd>F</kbd> 全屏 · <kbd>S</kbd> 秒 · <kbd>D</kbd> 日期 · <kbd>T</kbd> 换主题 · <kbd>H</kbd> 12/24 小时。</p>
+  <p>页面里的「投到 MiniToo」会把设备切成大字时钟卡片并立刻推一帧。</p>
+
+  <h2>7. 常见问题</h2>
+  <p class="q">连不上 / 一直「设备检测中」</p>
+  <p class="a">① 关掉手机上的 Divoom App（它一直占着设备）② 确认蓝牙里已配对 MiniToo ③ 换「串口 COM」通道再试 ④ 把设备关机再开。</p>
+  <p class="q">推上去的画面闪一下就被顶掉</p>
+  <p class="a">固件在切表盘。不要发 0x45 切表盘命令（程序已不发）；也不要在设备上长按按键进菜单。</p>
+  <p class="q">画面糊 / 有重影</p>
+  <p class="a">降「画质」让字节变小，或者把「间隔」从 2 秒调大。单帧 JPEG 预算 15500 字节，超了会自动降质量。</p>
+  <p class="q">Token 单价 / 价格牌不是我想要的数字</p>
+  <p class="a">页面里直接改表格再点保存，存在 <code>%LOCALAPPDATA%\MiniTooDashboard\token_prices.json</code>，重启不丢。「恢复内置」回到 12-09 的算价快照。</p>
+  <p class="q">换了电脑 / 换了设备</p>
+  <p class="a">重新走一遍「重看安装引导」，或者在「刷新与传输」里直接改 MAC 再点重连。</p>
+
+  <h2>8. 文件在哪</h2>
+  <table>
+    <tr><th>东西</th><th>路径</th></tr>
+    <tr><td>配置</td><td><code>%LOCALAPPDATA%\MiniTooDashboard\config.json</code></td></tr>
+    <tr><td>Token 价格</td><td><code>%LOCALAPPDATA%\MiniTooDashboard\token_prices.json</code></td></tr>
+    <tr><td>自定义背景图</td><td><code>%LOCALAPPDATA%\MiniTooDashboard\bg_upload.png</code></td></tr>
+    <tr><td>命令行推图</td><td><code>divoom.exe send 图.png</code>，参数看 <code>README-WINDOWS.md</code></td></tr>
+  </table>
+
+  <div class="top" style="position:static;margin-top:30px;border-bottom:0;border-top:1px solid #1c222e">
+    <div class="sp"></div>
+    <button class="btn p" onclick="location.href='/'">回看板</button>
+  </div>
+</div>
+</body>
+</html>

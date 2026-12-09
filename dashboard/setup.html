@@ -1,0 +1,324 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1"/>
+<title>MiniToo 看板 · 安装引导</title>
+<style>
+*{box-sizing:border-box}
+html,body{margin:0;background:#0b0d12;color:#e6e8ee;
+  font:13.5px/1.6 system-ui,"Segoe UI","Microsoft YaHei",sans-serif}
+a{color:#7cc4ff}
+.wrap{max-width:840px;margin:0 auto;padding:26px 18px 60px}
+.head{display:flex;align-items:center;gap:10px;margin-bottom:6px}
+.head h1{margin:0;font-size:19px;font-weight:600}
+.tag{font-size:11px;padding:2px 9px;border-radius:999px;background:#151b26;
+  color:#8b93a7;border:1px solid #252c3a}
+.lead{color:#9aa3b6;margin:6px 0 20px;font-size:13px}
+.steps{display:flex;gap:6px;margin-bottom:20px;flex-wrap:wrap}
+.st{display:flex;align-items:center;gap:7px;padding:7px 12px;border-radius:10px;
+  background:#121722;border:1px solid #222a38;color:#7c8496;font-size:12px;cursor:pointer}
+.st .n{width:19px;height:19px;border-radius:50%;background:#1e2532;color:#8b93a7;
+  display:grid;place-items:center;font-size:11px;font-weight:600}
+.st.on{background:#12202c;border-color:#2a6f9e;color:#dbe9f5}
+.st.on .n{background:#2a6f9e;color:#fff}
+.st.done .n{background:#1f6b43;color:#d9ffe9}
+.panel{display:none;background:#121722;border:1px solid #222a38;border-radius:14px;
+  padding:20px 20px 16px}
+.panel.on{display:block}
+.panel h2{margin:0 0 4px;font-size:15px;font-weight:600}
+.panel .sub{color:#8b93a7;font-size:12.5px;margin-bottom:14px}
+ol.how{margin:0 0 14px;padding-left:20px;color:#b9c1d1}
+ol.how li{margin:5px 0}
+ol.how b{color:#e6e8ee}
+kbd{background:#1b222f;border:1px solid #2a3342;border-bottom-width:2px;border-radius:5px;
+  padding:1px 6px;font:12px/1.4 ui-monospace,Consolas,monospace;color:#cfd6e4}
+.row{display:flex;align-items:center;gap:10px;margin:9px 0;flex-wrap:wrap}
+.row>label{width:96px;color:#8b93a7;font-size:12.5px;flex:none}
+input[type=text],input[type=number],select{
+  background:#0d1118;border:1px solid #232b3a;color:#dfe3ec;border-radius:8px;
+  padding:7px 10px;font:inherit;font-size:13px;min-width:0;flex:1}
+input[type=range]{flex:1;accent-color:#3d8fd0}
+button{background:#1a2130;border:1px solid #2a3342;color:#dfe3ec;border-radius:9px;
+  padding:8px 15px;font:inherit;font-size:13px;cursor:pointer;transition:.15s}
+button:hover{background:#222b3c}
+button.primary{background:#2a6f9e;border-color:#3d8fd0;color:#fff}
+button.primary:hover{background:#3380b4}
+button:disabled{opacity:.5;cursor:default}
+.btns{display:flex;gap:9px;margin-top:18px;flex-wrap:wrap}
+.btns .sp{flex:1}
+.msg{margin-top:12px;padding:10px 12px;border-radius:9px;background:#0f141d;
+  border:1px solid #232b3a;font-size:12.5px;color:#a9b1c3;line-height:1.55;white-space:pre-wrap}
+.msg.ok{border-color:#1f6b43;background:#0f1e17;color:#8fe3b4}
+.msg.err{border-color:#6b3040;background:#1f1318;color:#ffb0bd}
+.lays{display:grid;grid-template-columns:repeat(3,1fr);gap:9px;margin:10px 0}
+.lay{background:#0d1118;border:1px solid #232b3a;border-radius:10px;padding:0;
+  overflow:hidden;cursor:pointer;text-align:center}
+.lay img{width:100%;display:block;image-rendering:pixelated;background:#000;aspect-ratio:160/128}
+.lay span{display:block;padding:6px 4px;font-size:12px;color:#9aa3b6}
+.lay.on{border-color:#3d8fd0;box-shadow:0 0 0 1px #3d8fd0 inset}
+.lay.on span{color:#cfe8ff}
+.tip{font-size:12px;color:#7c8496;margin-top:8px}
+.mini{font-size:11.5px;color:#7c8496}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="head">
+    <h1>MiniToo 看板 · 安装引导</h1>
+    <span class="tag" id="verTag">Windows</span>
+    <div style="flex:1"></div>
+    <a href="/" style="font-size:12.5px">跳过，直接进看板 →</a>
+  </div>
+  <div class="lead">四步把电脑上的信息推到 MiniToo 那块 160×128 小屏上，随时可以回来重看。</div>
+
+  <div class="steps" id="steps"></div>
+
+  <!-- 1 -->
+  <div class="panel on" data-p="1">
+    <h2>第一步 · 让电脑认识 MiniToo</h2>
+    <div class="sub">只需要配一次。配对成功后，看板程序就能一直连它。</div>
+    <ol class="how">
+      <li>确认 MiniToo 已开机，屏幕亮着。</li>
+      <li>点下面的按钮打开 Windows 蓝牙设置（或按 <kbd>Win</kbd> + <kbd>I</kbd> → 蓝牙和设备）。</li>
+      <li>打开「蓝牙」开关，点 <b>添加设备</b> → <b>蓝牙</b>。</li>
+      <li>列表里选 <b>MiniToo</b>（有的机器显示为 <b>Divoom MiniToo</b> 或一串 <b>B1:21:81:…</b> 开头的名字），点它完成配对。</li>
+      <li>配对完成后<b>不要</b>在「设备和打印机」里给端口点连接——看板程序自己连，抢着连反而会失败。</li>
+    </ol>
+    <div class="btns">
+      <button id="btnBt" class="primary">打开 Windows 蓝牙设置</button>
+      <div class="sp"></div>
+      <button id="s1next">已配对，下一步 →</button>
+    </div>
+    <div class="msg" id="m1">配不上？先关掉手机上的 Divoom App（它会一直占着设备），再试一次。</div>
+  </div>
+
+  <!-- 2 -->
+  <div class="panel" data-p="2">
+    <h2>第二步 · 选连接方式并测试</h2>
+    <div class="sub">默认走蓝牙 RFCOMM 通道 1，绝大多数机器直接可用。连不上再换串口。</div>
+    <div class="row"><label>方式</label>
+      <select id="transport">
+        <option value="rfcomm">蓝牙 RFCOMM 通道 1（推荐）</option>
+        <option value="serial">串口 COM（配对后系统给的端口）</option>
+      </select>
+    </div>
+    <div class="row"><label>设备 MAC</label>
+      <input type="text" id="mac" placeholder="B1:21:81:FC:8A:C7"/>
+    </div>
+    <div class="row"><label>串口</label>
+      <input type="text" id="serial_port" placeholder="COM4"/>
+      <button id="btnPorts" style="flex:none">扫描端口</button>
+    </div>
+    <div class="row"><label>通道</label>
+      <input type="number" id="channel" min="1" max="30" step="1" style="max-width:90px;flex:none"/>
+      <span class="mini">一般就是 1</span>
+    </div>
+    <div class="btns">
+      <button id="btnTest" class="primary">测试连接</button>
+      <div class="sp"></div>
+      <button id="s2back">← 上一步</button>
+      <button id="s2next">连上了，下一步 →</button>
+    </div>
+    <div class="msg" id="m2">MAC 在你手机的蓝牙列表、或设备开机时的画面里都能看到；不确定就留默认值先试。</div>
+  </div>
+
+  <!-- 3 -->
+  <div class="panel" data-p="3">
+    <h2>第三步 · 选一张卡片、调一下亮度</h2>
+    <div class="sub">挑一张先跑起来，之后在看板页面随时能换，摇杆左右也能切。</div>
+    <div class="lays" id="lays"></div>
+    <div class="row"><label>亮度</label>
+      <input type="range" id="brightness" min="0" max="100" step="5" value="100"/>
+      <span id="bv" style="width:44px;text-align:right;color:#9aa3b6">100</span>
+    </div>
+    <div class="tip">这块屏满亮约 250–300 nit，比手机暗一截是正常的；觉得画面发灰可以把「增益」调高（只提亮内容，不动背光）。</div>
+    <div class="btns">
+      <button id="btnTry" class="primary">推一帧试试</button>
+      <div class="sp"></div>
+      <button id="s3back">← 上一步</button>
+      <button id="s3next">就用这张，下一步 →</button>
+    </div>
+    <div class="msg" id="m3">屏上没变化？确认第二步测试成功过，且手机 App 没在抢连接。</div>
+  </div>
+
+  <!-- 4 -->
+  <div class="panel" data-p="4">
+    <h2>第四步 · 收尾</h2>
+    <div class="sub">建个桌面快捷方式，以后双击就开。</div>
+    <div class="row"><label>桌面图标</label>
+      <button id="btnShortcut" style="flex:none">创建桌面快捷方式</button>
+      <span class="mini" id="scMsg">可选</span>
+    </div>
+    <div class="row"><label>开机自启</label>
+      <button id="btnAuto" style="flex:none">加进启动项</button>
+      <span class="mini" id="auMsg">可选，不想每次手动点就开</span>
+    </div>
+    <ol class="how" style="margin-top:14px">
+      <li>看板页面左上角是<b>实时预览</b>，改任何设置都会立刻推到屏上。</li>
+      <li>顶部有 <b>上一张 / 下一张</b>、<b>刷新</b>、<b>使用引导</b>、<b>退出</b>。</li>
+      <li>设备上的摇杆左右也能切卡片，按键映射在页面「设备按键」里学一次即可。</li>
+    </ol>
+    <div class="btns">
+      <button id="s4back">← 上一步</button>
+      <div class="sp"></div>
+      <button id="btnFinish" class="primary">完成，开始用 →</button>
+    </div>
+    <div class="msg" id="m4">点右下角「完成，开始用」，之后想改什么都在看板页面里改。</div>
+  </div>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+const STEPS = ["配对蓝牙","连接设备","卡片与亮度","收尾"];
+let cur = 1, cfg = null, picked = "standard";
+
+function drawSteps(){
+  $("steps").innerHTML = STEPS.map((t,i)=>{
+    const n = i+1, cls = n===cur ? "st on" : (n<cur ? "st done" : "st");
+    return `<div class="${cls}" data-go="${n}"><span class="n">${n<cur?"✓":n}</span>${t}</div>`;
+  }).join("");
+  $("steps").querySelectorAll("[data-go]").forEach(el=>{
+    el.onclick = ()=> go(+el.dataset.go);
+  });
+}
+function go(n){
+  cur = Math.max(1, Math.min(4, n));
+  document.querySelectorAll(".panel").forEach(p=> p.classList.toggle("on", +p.dataset.p===cur));
+  drawSteps(); window.scrollTo({top:0, behavior:"smooth"});
+}
+
+async function api(path, body){
+  const r = await fetch(path, {method:"POST", headers:{"Content-Type":"application/json"},
+    body: JSON.stringify(body||{})});
+  return await r.json();
+}
+async function state(){
+  try{ return await (await fetch("/api/state")).json(); }catch(e){ return null; }
+}
+
+function fill(c){
+  cfg = c;
+  $("transport").value = c.transport || "rfcomm";
+  $("mac").value = c.mac || "";
+  $("serial_port").value = c.serial_port || "COM4";
+  $("channel").value = c.channel || 1;
+  $("brightness").value = c.brightness == null ? 100 : c.brightness;
+  $("bv").textContent = $("brightness").value;
+  picked = c.layout || "standard";
+  syncPick();
+}
+
+function syncPick(){
+  document.querySelectorAll(".lay").forEach(el=> el.classList.toggle("on", el.dataset.k===picked));
+}
+
+function drawLays(){
+  const names = [["standard","标准"],["clock","大字时钟"],["minimal","极简"],
+                 ["wall","指标墙"],["price","价格牌"],["token","Token 单价"]];
+  $("lays").innerHTML = names.map(([k,t])=>
+    `<div class="lay" data-k="${k}"><img src="/api/preview.png?layout=${k}" alt="${t}"/><span>${t}</span></div>`
+  ).join("");
+  document.querySelectorAll(".lay").forEach(el=>{
+    el.onclick = async ()=>{
+      picked = el.dataset.k;
+      syncPick();
+      await api("/api/config", {layout: picked, mirror:false});
+      setTimeout(refreshThumb, 900);
+    };
+  });
+  syncPick();
+}
+// 缩略图按各自模板渲染，刷新时保留这个参数
+function refreshThumb(){
+  document.querySelectorAll(".lay").forEach(el=>{
+    const img = el.querySelector("img");
+    img.src = "/api/preview.png?layout=" + el.dataset.k + "&t=" + Date.now();
+  });
+}
+
+function say(id, text, kind){
+  const el = $(id); el.textContent = text;
+  el.className = "msg" + (kind ? " " + kind : "");
+}
+
+async function boot(){
+  drawSteps();
+  const s = await state();
+  if (s && s.cfg) fill(s.cfg);
+  drawLays();
+}
+
+$("btnBt").onclick = async ()=>{
+  const r = await api("/api/action", {act:"bluetooth"});
+  say("m1", r.ok ? "已尝试打开蓝牙设置；没弹出来就手动按 Win+I → 蓝牙和设备。"
+                 : ("自己按 Win+I → 蓝牙和设备吧：" + (r.error||"")), r.ok?"ok":"err");
+};
+$("s1next").onclick = ()=>{
+  if(!cfg) { say("m1","服务没响应，刷新一下页面","err"); return; }
+  go(2);
+};
+
+$("btnPorts").onclick = async ()=>{
+  const r = await api("/api/action", {act:"ports"});
+  if(r.ok && r.ports && r.ports.length){
+    $("serial_port").value = r.ports[0].port;
+    say("m2", "找到这些串口：\n" + r.ports.map(p=>`${p.port}  ${p.desc||""}`).join("\n"), "ok");
+  } else {
+    say("m2", "没扫到串口。串口要先在蓝牙设置里「更多蓝牙选项 → 端口」里加一个传入端口，或者直接用 RFCOMM。", "err");
+  }
+};
+$("btnTest").onclick = async ()=>{
+  say("m2","正在连接…");
+  const body = {transport:$("transport").value, mac:$("mac").value.trim(),
+                serial_port:$("serial_port").value.trim(), channel:+$("channel").value||1};
+  const c = await api("/api/config", body);
+  const r = await api("/api/action", {act:"test"});
+  if(r.ok){
+    say("m2", `连上了：${r.transport}${r.bright&&r.bright.ack!=null?"，亮度回执 "+r.bright.ack:""}\n点击「连上了，下一步」。`, "ok");
+  } else {
+    say("m2", "没连上：" + (r.error||"未知原因") +
+      "\n排查顺序：① 手机 App 是否在连 ② 是否配对过 ③ 换「串口 COM」再试", "err");
+  }
+};
+$("s2back").onclick = ()=> go(1);
+$("s2next").onclick = async ()=>{
+  await api("/api/config", {transport:$("transport").value, mac:$("mac").value.trim(),
+    serial_port:$("serial_port").value.trim(), channel:+$("channel").value||1});
+  go(3);
+};
+
+$("brightness").oninput = ()=> $("bv").textContent = $("brightness").value;
+$("brightness").onchange = ()=> api("/api/bright", {level:+$("brightness").value});
+$("btnTry").onclick = async ()=>{
+  await api("/api/config", {layout: picked, mirror:false, brightness:+$("brightness").value});
+  const r = await api("/api/action", {act:"push"});
+  say("m3", r.ok ? "推了一帧，看屏上有没有变化。" : ("推送失败：" + (r.error||"")), r.ok?"ok":"err");
+};
+$("s3back").onclick = ()=> go(2);
+$("s3next").onclick = async ()=>{
+  await api("/api/config", {layout: picked});
+  go(4);
+};
+
+$("btnShortcut").onclick = async ()=>{
+  const r = await api("/api/action", {act:"shortcut"});
+  $("scMsg").textContent = r.ok ? "已放到桌面" : ("没成功：" + (r.error||""));
+  $("scMsg").style.color = r.ok ? "#8fe3b4" : "#ffb0bd";
+};
+$("btnAuto").onclick = async ()=>{
+  const r = await api("/api/action", {act:"autostart", on:true});
+  $("auMsg").textContent = r.ok ? "已加进启动项（下次登录自动开）" : ("没成功：" + (r.error||""));
+  $("auMsg").style.color = r.ok ? "#8fe3b4" : "#ffb0bd";
+};
+$("s4back").onclick = ()=> go(3);
+$("btnFinish").onclick = async ()=>{
+  await api("/api/setup", {done:true, layout:picked});
+  say("m4","好了，正在进看板…","ok");
+  setTimeout(()=> location.href = "/", 500);
+};
+
+boot();
+</script>
+</body>
+</html>
