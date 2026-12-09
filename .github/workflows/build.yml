@@ -36,7 +36,7 @@ jobs:
           --icon minitoo.ico --name MiniTooDashboard
           --hidden-import minitoo_push
           --hidden-import serial
-          --distpath ../dist dashboard/minitoo_web.py
+          --distpath ../dist minitoo_web.py
 
       - name: Assemble release package
         shell: pwsh
