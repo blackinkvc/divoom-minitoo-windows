@@ -159,8 +159,11 @@ DEFAULT_CFG = {
     "theme": "dark",
     "interval": 2.0,
     "brightness": 100,
-    "bright_channel": "auto",      # auto | raw | json
-    "bright_every": 20,            # 每 N 帧重发亮度, 0=只在连接时发
+    # json = App 用的绝对档位（0-100 每一档都算数），raw = 二进制 0x32。
+    # 0x32 在部分固件上是「循环档位」：每发一次就 OFF→LOW→MED→HIGH 轮一格，
+    # 所以默认必须是 json，绝不能拿 0x32 当绝对值反复重发。
+    "bright_channel": "json",      # json | raw | auto(先 json 没回执再 raw)
+    "bright_every": 1,             # 每 N 帧补发一次亮度, 0=只在连接时发
     "boost": 100,                  # 画面增益 %, 只提亮内容不改背光; 100 = 原样
     "quality": 70,
     "transport": "rfcomm",         # rfcomm | serial
@@ -184,6 +187,7 @@ DEFAULT_CFG = {
     "keymap": {},                  # 摇杆/按键绑定: {"next":"8b:0100...","prev":"..."}
     "keys_on": True,               # 按键接管总开关
     "setup_done": False,           # 首次运行引导是否走完
+    "cfg_rev": 0,                  # 配置结构版本, 用来做一次性迁移
     "update_token": "",            # 可选: 私有库检查更新用的只读 token
     "update_auto": True,           # 启动时静默查一次新版
     "update_last": 0,              # 上次检查时间戳
@@ -350,6 +354,14 @@ def load_cfg():
                     cfg[k] = _norm(k, v)
     except Exception:
         pass
+    # 老配置里 bright_channel=auto + 每 20 帧补发 0x32，正是「亮度自己乱跳」的来源。
+    # 一次性迁到 json 绝对档位 + 每帧补发；用户之后自己改过就不再动。
+    if int(cfg.get("cfg_rev") or 0) < 1:
+        if cfg.get("bright_channel") in ("auto", "raw"):
+            cfg["bright_channel"] = "json"
+        if int(cfg.get("bright_every") or 0) not in (0, 1):
+            cfg["bright_every"] = 1
+        cfg["cfg_rev"] = 1
     return cfg
 
 
@@ -784,6 +796,8 @@ class Dash:
         self.last_img = None
         self.bright = {"ask": None, "ack": None, "ch": "-", "at": ""}
         self._last_bright = None
+        self._bright_pending = None             # 等推送锁空出来的亮度请求
+        self._last_bright_at = 0.0               # 上次下发亮度的时间, 用来限流补发
         self.events = deque(maxlen=24)          # 设备主动发来的帧(按键/摇杆/播报)
         self.events_n = 0
         self.learn = {"act": None, "until": 0.0, "sig": None, "err": ""}
@@ -808,7 +822,22 @@ class Dash:
         self.wake.set()
         if cfg["brightness"] != self._last_bright:
             self._last_bright = cfg["brightness"]
-            self.send_brightness(cfg["brightness"])
+            self.want_brightness(cfg["brightness"])
+
+    def want_brightness(self, level):
+        """想立刻改亮度, 但不让 HTTP 线程卡在推送后面（一次推送要 1-2 秒）。
+
+        能马上拿到推送锁就当场发；拿不到就记下来, 下一帧推送**开始前**先发亮度。
+        这样拖滑杆不会觉得「按了没反应」。
+        """
+        self._bright_pending = level
+        if self._push_lock.acquire(blocking=False):
+            try:
+                lv, self._bright_pending = self._bright_pending, None
+            finally:
+                self._push_lock.release()
+            if lv is not None:
+                self.send_brightness(lv, read_ack=False)
 
     # -- 连接 --
     def connect(self):
@@ -1049,11 +1078,19 @@ class Dash:
         self.note("正在替换为 v%s 并重启…" % ((self.update.get("info") or {}).get("latest") or ""), "warn")
         return {"ok": True, "restart": True, "bat": bat}
 
-    def send_brightness(self, level, channel=None, read_ack=True):
-        """下发亮度并读设备回执。
+    def bright_channel_eff(self, channel=None):
+        ch = channel or self.cfg.get("bright_channel", "json")
+        return ch if ch in ("json", "raw", "auto") else "json"
 
-        设备对 0x32 会回 04 32 55 <值>；读不到回执说明这条通道被固件忽略——
-        这正好是「设到 100 还是不亮」需要区分的地方。
+    def send_brightness(self, level, channel=None, read_ack=False):
+        """下发亮度。
+
+        默认走 JSON 的 `Channel/SetBrightness` —— 这是 App 用的通道，0-100 每一档
+        都算绝对档位（Windows 日志里实测过 100 个不同值）。
+
+        二进制的 `0x32` 在部分固件上是**循环档位**：每发一次就往
+        OFF → LOW → MED → HIGH 轮一格，跟传进去的数字无关。所以它不能当绝对值用，
+        更不能每隔几十帧重发 —— 那正是「有时候亮有时候暗」的来源。
         """
         with self._push_lock:
             if not self.link:
@@ -1062,8 +1099,10 @@ class Dash:
                 level = max(0, min(100, int(level)))
             except (TypeError, ValueError):
                 return None
-            ch_cfg = channel or self.cfg.get("bright_channel", "auto")
-            order = ["raw", "json"] if ch_cfg == "auto" else [ch_cfg]
+            ch_cfg = self.bright_channel_eff(channel)
+            self._last_bright_at = time.monotonic()
+            order = (["json"] if ch_cfg == "json" else
+                     ["raw"] if ch_cfg == "raw" else ["json", "raw"])
             stamp = datetime.now().strftime("%H:%M:%S")
             for ch in order:
                 try:
@@ -1072,23 +1111,31 @@ class Dash:
                     self.error = f"亮度下发失败: {e}"
                     continue
                 if not read_ack:
+                    # 拖动滑杆时不等回执, 只有点档位按钮才读
                     self.bright = {"ask": level, "ack": None, "ch": ch, "at": stamp}
-                    time.sleep(0.05)
+                    time.sleep(0.02)
                     return self.bright
                 try:
                     val = self.link.wait_for(
                         lambda op, b, raw: (b[0] if (op == 0x32 and b) else None),
-                        0.7, "亮度回执")
+                        0.6, "亮度回执")
                     self.bright = {"ask": level, "ack": int(val), "ch": ch, "at": stamp}
-                    self.note(f"亮度 {level}% · 设备回执 {int(val)}", "ok")
-                    time.sleep(0.12)
+                    if int(val) == level:
+                        self.note(f"亮度 {level}% · 设备回报 {int(val)}", "ok")
+                    else:
+                        # 回执不等于请求值 = 这条通道在设备上不是绝对档位
+                        self.note(f"设备回报 {int(val)}%，与请求 {level}% 不一致 · "
+                                  f"该通道多半是循环档，换 JSON", "err")
+                    time.sleep(0.06)
                     return self.bright
                 except TimeoutError:
                     self.bright = {"ask": level, "ack": None, "ch": ch, "at": stamp}
+                    continue
                 except Exception as e:
                     self.error = f"亮度回执异常: {e}"
                     break
-            self.note(f"亮度 {level}% · 无回执（{ch_cfg} 通道被忽略?）", "err")
+            if read_ack:
+                self.note(f"亮度 {level}% · 无回执（{ch_cfg} 通道被忽略?）", "err")
             return self.bright
 
     def drop(self, why):
@@ -1108,6 +1155,10 @@ class Dash:
         with self._push_lock:
             if not self.link:
                 self.connect()
+            # 拖滑杆时积下来的亮度, 在每次推图**之前**先落地（推完再发会被固件回弹覆盖）
+            pend, self._bright_pending = self._bright_pending, None
+            if pend is not None:
+                self.send_brightness(pend, read_ack=False)
             if not cfg.get("mirror"):
                 self.snap = collect()
             img = render(cfg, self.snap)
@@ -1125,9 +1176,13 @@ class Dash:
             self.log.appendleft({"t": r["at"],
                                  "msg": f"{lay} · {r['size']}B · 上传 {r['ms']}ms · 重传 {r['retx']}",
                                  "kind": "ok"})
-            # 0x8B 推图后固件可能把背光拉回场景默认值, 隔一段补一次
+            # 0x8B 推图后固件可能把背光拉回场景默认值, 补一次绝对亮度。
+            # 只有 JSON 通道能这么补；0x32 是循环档位, 补一次就跳一格。
+            # 再加 1.2s 最小间隔：屏幕直投 3fps 时不至于每秒发三遍。
             every = int(cfg.get("bright_every") or 0)
-            if every > 0 and self.frames % every == 0:
+            if every > 0 and self.frames % every == 0 \
+                    and self.bright_channel_eff() != "raw" \
+                    and time.monotonic() - self._last_bright_at >= 1.2:
                 self.send_brightness(cfg["brightness"], read_ack=False)
             if not cfg.get("mirror"):
                 if cfg.get("layout") == "price":
@@ -1375,12 +1430,14 @@ footer{color:#5a6070;font-size:11px;margin-top:14px;text-align:center}
         <div class="row"><label>亮度</label><input type="range" id="brightness" min="0" max="100" step="5"/><span class="val" id="brightness_v"></span></div>
         <div class="row"><label>通道</label>
           <select id="bright_channel">
-            <option value="auto">自动（0x32 → JSON 回退）</option>
-            <option value="raw">只用二进制 0x32</option>
-            <option value="json">只用 JSON 命令</option>
+            <option value="json">JSON 绝对档位（推荐）</option>
+            <option value="auto">自动（先 JSON，没回执再 0x32）</option>
+            <option value="raw">二进制 0x32（部分固件是循环档）</option>
           </select>
         </div>
-        <div class="row"><label>补发</label><input type="number" id="bright_every" min="0" max="600" step="5"/><span class="hint" style="flex:1">每 N 帧重发（0=只在连接时）</span></div>
+        <div class="row"><label>补发</label><input type="number" id="bright_every" min="0" max="600" step="1"/><span class="hint" style="flex:1">每 N 帧重发（0=只在连接时发，1=每帧补发）</span></div>
+        <div class="hint">0x32 在有的固件上是「轮档」：发一次就 OFF→LOW→MED→HIGH 跳一格，跟数字无关。
+          所以默认走 JSON；选 0x32 时不会再自动重发，免得亮度自己乱跳。</div>
         <div class="bs" id="brightStatus">—</div>
         <div class="btns5" id="brightTest">
           <button data-b="0">0</button><button data-b="25">25</button><button data-b="50">50</button>
@@ -1885,8 +1942,9 @@ async function boot(){
   $("brightTest").querySelectorAll("button").forEach(b=>{
     b.onclick = async ()=>{
       b.disabled = true;
+      // test:1 才读回执；这样「设备回报」能验证通道，拖动滑杆则不等
       await fetch("/api/bright", {method:"POST", headers:{"Content-Type":"application/json"},
-                                  body: JSON.stringify({level: Number(b.dataset.b)})});
+                                  body: JSON.stringify({level: Number(b.dataset.b), test: true})});
       b.disabled = false; poll();
     };
   });
@@ -2180,7 +2238,8 @@ class Handler(BaseHTTPRequestHandler):
             d._last_bright = level
             d.cfg["brightness"] = level
             save_cfg(d.cfg)
-            b = d.send_brightness(level, data.get("channel"))
+            # 点档位按钮要看到「设备回报多少」，拖动滑杆则不等回执（等会把推送卡住）
+            b = d.send_brightness(level, data.get("channel"), read_ack=bool(data.get("test")))
             self._json({"ok": True, "bright": b})
         elif p == "/api/tokens":
             if data.get("reset"):
