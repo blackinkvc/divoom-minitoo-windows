@@ -2371,10 +2371,54 @@ def _wait_port_free(port, tries=24, gap=0.25):
     return not port_in_use(port)
 
 
-def stop_stale(port: int) -> bool:
-    """把占着端口的旧版看板请走: 先礼貌发 quit, 不走再按同名进程结束。
+def _port_owner_pid(port):
+    """谁在 LISTEN 这个端口。拿不到(权限/平台)就返回 None。
 
-    只对 exe 版动手; 源码版（python.exe）同名进程太多, 一律不杀。
+    psutil.net_connections() 在 macOS 上要 root、Windows 上也可能撞到受保护进程
+    直接抛 AccessDenied，所以再退一层系统命令（netstat / lsof）。
+    """
+    try:
+        import psutil
+        for c in psutil.net_connections(kind="inet"):
+            try:
+                if c.laddr and c.laddr.port == port and c.status == psutil.CONN_LISTEN and c.pid:
+                    return c.pid
+            except Exception:
+                continue
+    except Exception:
+        pass
+
+    try:
+        if IS_WIN:
+            out = subprocess.run(["netstat", "-ano", "-p", "tcp"], capture_output=True,
+                                 text=True, timeout=8,
+                                 creationflags=0x08000000).stdout
+            tag = ":{0}".format(port)
+            for line in out.splitlines():
+                parts = line.split()
+                # 只看 LISTEN：本地地址是我们这个端口，外部地址是通配(0.0.0.0:0)。
+                # 不去匹配 "LISTENING" 字样——某些语言的 Windows 会把状态名本地化。
+                if len(parts) >= 5 and parts[0].upper() == "TCP" \
+                        and parts[1].endswith(tag) \
+                        and parts[2] in ("0.0.0.0:0", "[::]:0", "*:*", "[::1]:0") \
+                        and parts[-1].isdigit():
+                    return int(parts[-1])
+        else:
+            out = subprocess.run(["lsof", "-ti", "tcp:{0}".format(port), "-sTCP:LISTEN"],
+                                 capture_output=True, text=True, timeout=8).stdout
+            for line in out.split():
+                return int(line)
+    except Exception:
+        pass
+    return None
+
+
+def stop_stale(port: int) -> bool:
+    """把占着端口的旧版看板请走: 先礼貌发 quit, 不走再结束占端口的进程。
+
+    onefile 打包的 exe 其实是「引导进程 + 子进程」两个同名进程, 子进程才是
+    服务本体 —— 所以收进程时要**排除自己和自己的父进程**, 否则新版会把自己
+    的引导进程干掉（临时目录不清理）。源码版同名进程一堆, 一律不动手。
     """
     try:
         req = urlreq.Request(f"http://127.0.0.1:{port}/api/action",
@@ -2384,7 +2428,7 @@ def stop_stale(port: int) -> bool:
         print("已请求旧版退出", flush=True)
     except Exception:
         pass
-    if _wait_port_free(port, tries=20):
+    if _wait_port_free(port, tries=12):
         return True
 
     if not getattr(sys, "frozen", False):
@@ -2392,15 +2436,38 @@ def stop_stale(port: int) -> bool:
 
     try:
         import psutil
-        me = os.getpid()
+        me, par = os.getpid(), os.getppid()
         mine = os.path.basename(sys.executable).lower()
-        for p in psutil.process_iter(["pid", "name"]):
+        targets = set()
+
+        owner = _port_owner_pid(port)
+        if owner and owner not in (me, par):
+            targets.add(owner)
+        if not targets:                       # 拿不到端口属主时退回同名进程
+            if mine.startswith("python"):
+                # 源码运行: 同名进程全是用户的 python, 绝不能按名字乱杀
+                print("拿不到端口属主，源码模式不结束进程", flush=True)
+            else:
+                for p in psutil.process_iter(["pid", "name"]):
+                    try:
+                        if p.pid not in (me, par) and (p.info.get("name") or "").lower() == mine:
+                            targets.add(p.pid)
+                    except Exception:
+                        continue
+        for pid in list(targets):             # 连同它的引导父进程一起收
             try:
-                if p.pid != me and (p.info.get("name") or "").lower() == mine:
-                    print(f"结束旧进程 pid={p.pid}", flush=True)
-                    p.terminate()
+                pp = psutil.Process(pid).ppid()
+                if pp and pp not in (me, par) and \
+                        (psutil.Process(pp).name() or "").lower() == mine:
+                    targets.add(pp)
             except Exception:
-                pass
+                continue
+        for pid in sorted(targets):
+            try:
+                print(f"结束旧进程 pid={pid}", flush=True)
+                psutil.Process(pid).terminate()
+            except Exception as e:
+                print(f"结束 pid={pid} 失败: {e}", flush=True)
     except Exception as e:
         print(f"结束旧进程失败: {e}", flush=True)
     return _wait_port_free(port)

@@ -124,7 +124,7 @@ td code{background:#151b26;border-radius:4px;padding:1px 5px;font-size:12px;colo
   <h2>8. 常见问题</h2>
   <p class="q">双击后浏览器只显示一行 <code>not found</code></p>
   <p class="a">端口 <code>17865</code> 上还挂着旧版看板（常见于开机自启的旧 exe），新版没法起服务，浏览器就被甩到了旧版没有的 <code>/setup</code>。
-    1.4.2 起会自动把旧版结束掉再自己起；旧版请手动在任务管理器里结束 <code>MiniTooDashboard.exe</code>，再双击新版。</p>
+    1.4.3 起会自动把旧版结束掉再自己起（只结束占端口的那个进程，不动别的）；更老的版本请手动在任务管理器里结束 <code>MiniTooDashboard.exe</code>，再双击新版。</p>
   <p class="q">连不上 / 一直「设备检测中」</p>
   <p class="a">① 关掉手机上的 Divoom App（它一直占着设备）② 确认蓝牙里已配对 MiniToo ③ 换「串口 COM」通道再试 ④ 把设备关机再开。</p>
   <p class="q">推上去的画面闪一下就被顶掉</p>
