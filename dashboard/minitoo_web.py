@@ -2336,7 +2336,7 @@ def port_in_use(port: int) -> bool:
 
 
 def running_instance(port: int):
-    """若该端口上已是本看板服务, 返回其 URL; 否则 None。
+    """若该端口上已是本看板服务, 返回 {port, version, setup_done}; 否则 None。
 
     只认 /api/state 能解析出 cfg 的响应 —— 别的 http.server 会返回 HTML 目录页。
     """
@@ -2346,12 +2346,72 @@ def running_instance(port: int):
         with urlreq.urlopen(f"http://127.0.0.1:{port}/api/state", timeout=0.8) as r:
             data = json.loads(r.read().decode("utf-8"))
         if isinstance(data, dict) and "cfg" in data and "frames" in data:
-            # 引导没走完就继续带他去引导
-            tail = "" if (data.get("cfg") or {}).get("setup_done") else "setup"
-            return f"http://127.0.0.1:{port}/{tail}"
+            return {"port": port,
+                    "version": str(data.get("version") or ""),
+                    "setup_done": bool((data.get("cfg") or {}).get("setup_done"))}
     except Exception:
         pass
     return None
+
+
+def _ver_lt(a, b):
+    """a 比 b 旧? 解析不出来也算旧（老版本连 version 字段都没有）。"""
+    ka, kb = mu.ver_key(a), mu.ver_key(b)
+    if not ka or not kb:
+        return True
+    n = max(len(ka), len(kb))
+    return ka + (0,) * (n - len(ka)) < kb + (0,) * (n - len(kb))
+
+
+def _wait_port_free(port, tries=24, gap=0.25):
+    for _ in range(tries):
+        if not port_in_use(port):
+            return True
+        time.sleep(gap)
+    return not port_in_use(port)
+
+
+def stop_stale(port: int) -> bool:
+    """把占着端口的旧版看板请走: 先礼貌发 quit, 不走再按同名进程结束。
+
+    只对 exe 版动手; 源码版（python.exe）同名进程太多, 一律不杀。
+    """
+    try:
+        req = urlreq.Request(f"http://127.0.0.1:{port}/api/action",
+                             data=json.dumps({"act": "quit"}).encode("utf-8"),
+                             headers={"Content-Type": "application/json"})
+        urlreq.urlopen(req, timeout=1.2).read()
+        print("已请求旧版退出", flush=True)
+    except Exception:
+        pass
+    if _wait_port_free(port, tries=20):
+        return True
+
+    if not getattr(sys, "frozen", False):
+        return _wait_port_free(port, tries=4)
+
+    try:
+        import psutil
+        me = os.getpid()
+        mine = os.path.basename(sys.executable).lower()
+        for p in psutil.process_iter(["pid", "name"]):
+            try:
+                if p.pid != me and (p.info.get("name") or "").lower() == mine:
+                    print(f"结束旧进程 pid={p.pid}", flush=True)
+                    p.terminate()
+            except Exception:
+                pass
+    except Exception as e:
+        print(f"结束旧进程失败: {e}", flush=True)
+    return _wait_port_free(port)
+
+
+def _entry_url(info):
+    """已有实例该给哪个页面: 1.3.0 以前没有 /setup, 别把人甩到 404。"""
+    tail = "" if info.get("setup_done") else "setup"
+    if tail and _ver_lt(info.get("version") or "", "1.3.0"):
+        tail = ""
+    return "http://127.0.0.1:{0}/{1}".format(info["port"], tail)
 
 
 def main():
@@ -2366,12 +2426,25 @@ def main():
     ap.add_argument("--setup", action="store_true", help="打开安装引导")
     a = ap.parse_args()
 
-    # 已经在跑: 直接开浏览器, 不再起第二个实例
+    # 已经在跑: 同版本就开浏览器复用; 旧版占着端口就先把它请走再自己起。
+    # （老版本没有 /setup 路由，直接把浏览器甩过去就是一片 "not found"）
     live = running_instance(a.port)
     if live:
-        print(f"服务已在运行: {live}", flush=True)
+        ver = live.get("version") or "未知"
+        if _ver_lt(ver, APP_VERSION):
+            print(f"端口 {a.port} 上还跑着旧版 {ver}，正在结束它", flush=True)
+            if stop_stale(a.port):
+                live = None
+            else:
+                print("旧版没能结束，改用它的页面（可在任务管理器结束 MiniTooDashboard.exe）",
+                      flush=True)
+        elif _ver_lt(APP_VERSION, ver):
+            print(f"已有更新版本 {ver} 在运行，交给它", flush=True)
+    if live:
+        url = _entry_url(live)
+        print(f"服务已在运行: {url}", flush=True)
         if not a.no_open:
-            webbrowser.open(live)
+            webbrowser.open(url)
         return
 
     try:

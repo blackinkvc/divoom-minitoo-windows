@@ -152,7 +152,7 @@
 <main id="top">
   <div class="wrap">
     <div class="hero">
-      <span class="tag"><b>v1.4.1</b> · Windows 10 / 11 · 免装 Python</span>
+      <span class="tag"><b>v1.4.2</b> · Windows 10 / 11 · 免装 Python</span>
       <h1>把 Divoom MiniToo 当<br><span>Windows 副屏</span>用</h1>
       <p class="lede">160×128 的蓝牙小屏，插上就能显示 CPU / 内存 / 磁盘、时钟、价格牌、Token 单价，还能直接把显示器的一角搬到屏上。机身摇杆一拨就换卡片。</p>
 
@@ -167,7 +167,7 @@
       </div>
 
       <div class="meta">
-        <span><i class="dot"></i><span id="ver">v1.4.1</span></span>
+        <span><i class="dot"></i><span id="ver">v1.4.2</span></span>
         <span id="size">约 32 MB 压缩包</span>
         <span>单文件 exe，不依赖运行时</span>
         <span>蓝牙 RFCOMM / 串口</span>
@@ -275,6 +275,12 @@
         <span class="kbd">→</span>。也可以在「设备按键与摇杆」里重新点一次学习——学习期间别停，20 秒内完成拨动。</p>
       </details>
 
+      <details><summary>双击后浏览器只有一行 not found</summary>
+        <p>端口 <code>17865</code> 被旧版看板占着（常见于开机自启的旧 exe）。旧版没有 <code>/setup</code> 页面，
+        新版把浏览器交给它就成了 <code>not found</code>。1.4.2 起会自动结束旧版再自己起；
+        老版本请在任务管理器里结束所有 <code>MiniTooDashboard.exe</code> 后重新双击。</p>
+      </details>
+
       <details><summary>杀毒软件报毒 / 被拦</summary>
         <p>PyInstaller 打包的单文件 exe 常被启发式误报。可以加白名单，或者直接跑配套的 <code>divoom.exe</code> 与源码版本。
         所有构建都由 GitHub Actions 公开流水线产出，可自行核对。</p>
@@ -294,6 +300,13 @@
       <p class="sec-lede"></p>
 
       <ul class="log">
+        <li>
+          <h3>v1.4.2 <span>2026-12-10</span></h3>
+          <ul>
+            <li>修复：旧版占着端口时，双击新版只得到一行 <code>not found</code></li>
+            <li>新版会先请旧版退出（不行就结束同名进程），再自己起服务；端口上是更新版本时自动让位</li>
+          </ul>
+        </li>
         <li>
           <h3>v1.4.1 <span>2026-12-10</span></h3>
           <ul>

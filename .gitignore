@@ -13,3 +13,4 @@ dashboard/MiniTooDashboard.new.exe
 dashboard/minitoo-update.bat
 dashboard/update-failed.txt
 dashboard/*.part
+dashboard/MiniTooDashboard/
