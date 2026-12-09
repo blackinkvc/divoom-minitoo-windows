@@ -8,6 +8,7 @@ python -m PyInstaller --noconfirm --clean --noconsole --onefile ^
   --add-data "%~dp0clock.html;." ^
   --add-data "%~dp0setup.html;." ^
   --add-data "%~dp0guide.html;." ^
+  --hidden-import minitoo_update ^
   --distpath "%~dp0dist" --workpath "%~dp0build" --specpath "%~dp0build" ^
   "%~dp0minitoo_web.py"
 echo.

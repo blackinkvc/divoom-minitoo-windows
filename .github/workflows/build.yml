@@ -13,6 +13,19 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # 内置版本号跟 tag 走：不然「检查更新」会把包里的旧版本号当成当前版本,
+      # 同版本反复提示更新。只在打 tag 时改, main 上保持源码里的值。
+      - name: Stamp version from tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        run: |
+          $v = "${{ github.ref_name }}".TrimStart('v')
+          $p = "dashboard/minitoo_update.py"
+          $s = Get-Content $p -Raw
+          $s = $s -replace 'APP_VERSION = "[^"]*"', ('APP_VERSION = "' + $v + '"')
+          Set-Content -Path $p -Value $s -NoNewline -Encoding utf8
+          Write-Host "stamped APP_VERSION = $v"
+
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
@@ -40,6 +53,7 @@ jobs:
           --add-data "setup.html;."
           --add-data "guide.html;."
           --hidden-import minitoo_push
+          --hidden-import minitoo_update
           --hidden-import serial
           --distpath ../dist minitoo_web.py
 

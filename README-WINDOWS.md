@@ -85,6 +85,7 @@ Windows 版有两个传输通道，程序自己选：
 - **亮度**：下发后读设备回执，看到「设备回执 100」才算真生效；读不到就是被固件忽略了
 - **Token 单价 / 价格牌**：网页里直接改表，15 个模型的内置快照随时可换
 - **设备按键与摇杆**：学一次摇杆左右，之后直接拨摇杆换卡片
+- **检查更新**：页面底部「版本与更新」卡片（或点顶部版本号徽章），可一键下载新版并自动重启替换
 - 顶部 **刷新 / 退出**：退出会真的结束进程
 
 重复启动只会再开一个标签页（单实例）。命令行方式：
@@ -96,6 +97,27 @@ MiniTooDashboard.exe --setup                 # 强制打开安装引导
 
 配置和价格表存在 `%LOCALAPPDATA%\MiniTooDashboard\`（`config.json` / `token_prices.json`），
 删掉即恢复默认（下次启动会重新弹安装引导）。
+
+### 检查更新 / 拉取更新
+
+页面最下的「版本与更新」卡片，或直接点顶部那个版本号徽章：
+
+| 动作 | 说明 |
+|---|---|
+| 检查更新 | 查 GitHub Release 最新 tag，跟内置版本比对，几秒出结果 |
+| 下载并重启 | 新 exe 下到程序同目录 → 校验大小 + sha256（Release 自带 digest）→ 通过才替换 |
+| 打开发布页 | 兜底：手动下 zip 解压覆盖 |
+| 取消下载 | 下载途中可中止，`.part` 临时文件会删干净 |
+
+替换过程：点完先退出看板，`minitoo-update.bat` 轮询到进程消失 → `move` 覆盖 →
+`start` 重新拉起 → 自删。副屏断 5–10 秒，`%LOCALAPPDATA%` 里的配置、价格表、
+按键绑定都不动。**要求 exe 所在目录可写**（桌面、下载、`%LOCALAPPDATA%` 都行；
+放 `Program Files` 会提示无法替换）。启动时默认静默查一次新版（6 小时一次），
+有新版只在日志里记一笔，不会弹窗打断用屏。
+
+**仓库是私有的**时，匿名查 Release 会 404。此时在卡片「高级」里填一个只有
+**repo 读权限**的 token（存在本机 `config.json`），或者把仓库改成 public——
+改成 public 后所有用户零配置就能查更新。
 
 ### 亮度不够亮？先分清两件事
 
@@ -191,6 +213,6 @@ JPEG 容器 23 | count:u8 | period:u16be | 08 | 0A | 01 | jpeg_size:u32be | JPEG
 | `protocol.py` | 帧构造/校验和/blob 编码/分块/回包解析 |
 | `transport.py` | RFCOMM 直连 + COM 回退 + macOS FIFO 三条链路 |
 | `divoom.py` | CLI 入口（image / send / rawfile / ports / status） |
-| `dashboard/` | 看板 Web UI 完整源码（minitoo_web / minitoo_dash / minitoo_push / clock.html / setup.html / guide.html） |
+| `dashboard/` | 看板 Web UI 完整源码（minitoo_web / minitoo_dash / minitoo_push / minitoo_update / clock.html / setup.html / guide.html） |
 | `tests/` | 15 个协议单测，构建时作为门禁 |
 | `docs/` | 协议逆向与修复记录 |

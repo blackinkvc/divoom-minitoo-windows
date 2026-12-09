@@ -36,7 +36,9 @@ from urllib.parse import parse_qs, urlparse
 from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageFont, ImageOps
 
 import minitoo_push as mp
+import minitoo_update as mu
 
+APP_VERSION = mu.APP_VERSION
 W, H = 160, 128
 # 打包成 exe 后 __file__ 指向临时解压目录, 数据必须落到 exe 旁边或 LOCALAPPDATA
 if getattr(sys, "frozen", False):
@@ -182,6 +184,10 @@ DEFAULT_CFG = {
     "keymap": {},                  # 摇杆/按键绑定: {"next":"8b:0100...","prev":"..."}
     "keys_on": True,               # 按键接管总开关
     "setup_done": False,           # 首次运行引导是否走完
+    "update_token": "",            # 可选: 私有库检查更新用的只读 token
+    "update_auto": True,           # 启动时静默查一次新版
+    "update_last": 0,              # 上次检查时间戳
+    "update_seen": "",             # 已提醒过的版本, 同一个版本只提示一次
 }
 
 CFG_KEYS = set(DEFAULT_CFG.keys())
@@ -253,8 +259,15 @@ def _norm(k, v):
                         out[act] = sig.lower()
             return out
         if k in ("mirror", "mirror_stretch", "mirror_sharp",
-                 "show_sec", "show_date", "show_week", "bg", "keys_on", "setup_done"):
+                 "show_sec", "show_date", "show_week", "bg", "keys_on", "setup_done",
+                 "update_auto"):
             return bool(v)
+        if k == "update_token":
+            return str(v or "").strip()[:200]
+        if k == "update_last":
+            return max(0.0, float(v or 0))
+        if k == "update_seen":
+            return str(v or "").strip()[:32]
     except (TypeError, ValueError):
         return DEFAULT_CFG[k]
     return v
@@ -743,6 +756,11 @@ def page_of(name, title=""):
             (title or name) + " 缺失，请从压缩包里重新解压</body>")
 
 
+def page_html():
+    """首页：把 __VER__ 换成真实版本号，免得忘改一处。"""
+    return PAGE.replace("__VER__", APP_VERSION)
+
+
 def clock_html():
     return page_of("clock.html", "时钟页")
 
@@ -769,6 +787,10 @@ class Dash:
         self.events = deque(maxlen=24)          # 设备主动发来的帧(按键/摇杆/播报)
         self.events_n = 0
         self.learn = {"act": None, "until": 0.0, "sig": None, "err": ""}
+        self._up_lock = threading.RLock()
+        self._up_cancel = threading.Event()
+        self.update = {"state": "idle", "pct": 0, "got": 0, "total": 0,
+                       "info": {}, "error": "", "msg": "", "new_file": "", "sha": ""}
         load_tokens()
 
     # -- 日志 --
@@ -911,6 +933,122 @@ class Dash:
         self.learn = {"act": None, "until": 0.0, "sig": None, "err": ""}
         return {"ok": True}
 
+    # -- 检查更新 / 拉取更新 --
+    def up_state(self):
+        with self._up_lock:
+            st = dict(self.update)
+        st["cur_ver"] = APP_VERSION
+        st["can_apply"] = mu.can_self_replace()
+        return st
+
+    def up_set(self, **kw):
+        with self._up_lock:
+            self.update.update(kw)
+
+    def up_check(self, silent=False, by="网页"):
+        with self._up_lock:
+            if self.update["state"] in ("checking", "downloading"):
+                return {"ok": False, "error": "正忙，先等这次结束"}
+            self.update.update({"state": "checking", "error": "", "pct": 0,
+                                "got": 0, "total": 0, "msg": "正在连接 GitHub…"})
+        token = self.cfg.get("update_token") or ""
+
+        def work():
+            r = mu.check(token)
+            now = time.time()
+            if r.get("ok"):
+                has = bool(r.get("has_new"))
+                msg = ("有新版本 %s" % r["latest"]) if has else "已是最新版本"
+                self.up_set(state="done", info=r, error="", msg=msg)
+                self.cfg["update_last"] = now
+                if has:
+                    seen = self.cfg.get("update_seen")
+                    if seen != r["tag"]:
+                        self.cfg["update_seen"] = r["tag"]
+                        self.note("发现新版 %s（当前 v%s），可点「下载并重启」"
+                                  % (r["latest"], APP_VERSION), "warn")
+                elif not silent:
+                    self.note("检查更新：已是最新版 v%s" % APP_VERSION, "ok")
+                save_cfg(self.cfg)
+            else:
+                self.up_set(state="error", error=r.get("error") or "检查失败", info={})
+                if not silent:
+                    self.note("检查更新失败：%s" % (r.get("error") or "未知原因"), "err")
+        threading.Thread(target=work, daemon=True).start()
+        return {"ok": True, "started": True, "silent": silent}
+
+    def up_download(self):
+        with self._up_lock:
+            st = self.update
+            if st["state"] == "downloading":
+                return {"ok": False, "error": "已经在下载了"}
+            info = dict(st.get("info") or {})
+            if not info.get("api_url") and not info.get("browser_url"):
+                return {"ok": False, "error": "先点「检查更新」"}
+            if info.get("has_new") is False:
+                return {"ok": False, "error": "已经是最新版，不需要下载"}
+        token = self.cfg.get("update_token") or ""
+        if mu.can_self_replace():
+            dest = os.path.join(mu.exe_dir(), mu.NEW_NAME)
+            if not mu.dir_writable(mu.exe_dir()):
+                return {"ok": False, "error": "程序所在目录不可写，无法自动替换；"
+                                              "请到 Release 页面手动下载。"}
+        else:
+            upd = os.path.join(DATA_DIR, "update")
+            try:
+                os.makedirs(upd, exist_ok=True)
+            except OSError:
+                upd = DATA_DIR
+            dest = os.path.join(upd, info.get("asset") or mu.EXE_NAME)
+        self._up_cancel.clear()
+        self.up_set(state="downloading", pct=0, got=0,
+                    total=int(info.get("size") or 0), error="", msg="正在下载…",
+                    new_file=dest)
+
+        def progress(done, total):
+            pct = int(done * 100 / total) if total else 0
+            self.up_set(got=done, total=total, pct=pct)
+
+        def work():
+            try:
+                r = mu.download(info, dest, token=token, progress=progress,
+                                cancel=self._up_cancel.is_set)
+                vmsg = "校验通过" if r.get("verified") else "已下载（该版本没提供摘要）"
+                self.up_set(state="ready", pct=100, got=r["size"], msg="下载完成，%s" % vmsg,
+                            new_file=dest, sha=r.get("sha256", ""))
+                self.note("新版已下载：%s（%s，%s）" % (os.path.basename(dest),
+                                                       mu.fmt_size(r["size"]), vmsg), "ok")
+            except Exception as e:
+                cancelled = "取消" in str(e)
+                self.up_set(state="idle" if cancelled else "error", pct=0,
+                            error="" if cancelled else "%s" % e,
+                            msg="已取消" if cancelled else "下载失败")
+                if not cancelled:
+                    self.note("下载失败：%s" % e, "err")
+        threading.Thread(target=work, daemon=True).start()
+        return {"ok": True, "started": True, "dest": dest}
+
+    def up_cancel(self):
+        self._up_cancel.set()
+        return {"ok": True, "msg": "正在取消…"}
+
+    def up_apply(self):
+        with self._up_lock:
+            f = self.update.get("new_file") or ""
+            if self.update["state"] != "ready":
+                return {"ok": False, "error": "还没下载完成"}
+        ok, err, bat = mu.prepare_apply(f)
+        if not ok:
+            return {"ok": False, "error": err}
+        self.up_set(state="applying", msg="正在重启并替换…")
+        try:
+            mu.launch_bat(bat)
+        except Exception as e:
+            self.up_set(state="ready", error=str(e), msg="启动更新脚本失败")
+            return {"ok": False, "error": "启动更新脚本失败：%s" % e}
+        self.note("正在替换为 v%s 并重启…" % ((self.update.get("info") or {}).get("latest") or ""), "warn")
+        return {"ok": True, "restart": True, "bat": bat}
+
     def send_brightness(self, level, channel=None, read_ack=True):
         """下发亮度并读设备回执。
 
@@ -1012,6 +1150,7 @@ class Dash:
         with self.lock:
             cfg = {k: v for k, v in self.cfg.items() if not k.startswith("_")}
         return {"cfg": cfg, "paused": self.paused,
+                "version": APP_VERSION, "update": self.up_state(),
                 "connected": self.link is not None, "transport": self.transport,
                 "frames": self.frames, "last": self.last, "error": self.error,
                 "bright": self.bright,
@@ -1068,6 +1207,25 @@ html,body{margin:0;background:#0b0d12;color:#e6e8ee;
   border:1px solid #242a37;white-space:nowrap}
 .badge.ok{color:#6fe0a2;border-color:#1f6b43;background:#10241a}
 .badge.err{color:#ffb0bd;border-color:#6b3040;background:#211318}
+.badge.click{cursor:pointer}
+.badge.click:hover{border-color:#3a4460;color:#c6cddb}
+.badge.up{color:#ffd76f;border-color:#6b5a1f;background:#221c10}
+.badge.up:hover{color:#ffe6a6;border-color:#8a7328}
+.upd{padding:9px 11px;border-radius:9px;background:#10141c;border:1px solid #222836;
+  font-size:12px;color:#a9b1c3;line-height:1.55}
+.upd b{color:#e6e8ee;font-weight:600}
+.upd.ok{border-color:#1f6b43;background:#0f2018}
+.upd.warn{border-color:#6b5a1f;background:#201b10;color:#f0dfae}
+.upd.err{border-color:#4a2430;background:#1c1216;color:#ffb0bd}
+.bar{height:6px;border-radius:999px;background:#1a1f2b;overflow:hidden;margin:8px 0 2px;display:none}
+.bar i{display:block;height:100%;width:0;background:linear-gradient(90deg,#1d6fe0,#41a0ff);
+  border-radius:999px;transition:width .25s}
+.bar.on{display:block}
+.updmeta{display:flex;justify-content:space-between;font-size:11px;color:#6c7486;margin-top:5px}
+.updnotes{max-height:120px;overflow:auto;margin-top:8px;padding:8px 10px;border-radius:8px;
+  background:#0d1118;border:1px solid #1e2431;font-size:11.5px;color:#9aa3b5;
+  white-space:pre-wrap;word-break:break-word;line-height:1.5}
+.tokw{display:flex;gap:6px;margin-top:6px}
 .topbar button{padding:5px 12px;font-size:12px}
 .topbar .nav{display:flex}
 .topbar .nav button:first-child{border-radius:9px 0 0 9px}
@@ -1152,6 +1310,7 @@ footer{color:#5a6070;font-size:11px;margin-top:14px;text-align:center}
   <span class="badge" id="layBadge">标准</span>
   <span class="badge" id="devBadge">设备检测中…</span>
   <span class="badge" id="brightBadge">亮度 —</span>
+  <span class="badge click" id="verBadge" title="点一下检查更新">v__VER__</span>
   <div class="sp"></div>
   <div class="nav">
     <button id="btnPrev" title="上一张卡片（键盘 ←）">◀ 上一张</button>
@@ -1316,6 +1475,35 @@ footer{color:#5a6070;font-size:11px;margin-top:14px;text-align:center}
         <button id="priceSave" class="primary">保存价格牌</button>
       </div>
       <div class="hint">涨红跌绿。改动保存后立即重推。</div>
+    </div>
+
+    <div class="card sec" style="margin-top:14px">
+      <h3>版本与更新 <span class="sub" id="updSub">当前 v__VER__</span></h3>
+      <div class="upd" id="updBox">还没检查过。</div>
+      <div class="bar" id="updBar"><i></i></div>
+      <div class="updmeta"><span id="updGot"></span><span id="updPct"></span></div>
+      <div class="btns3" style="grid-template-columns:1fr 1fr">
+        <button id="updCheck">检查更新</button>
+        <button id="updGo" class="primary" disabled>下载并重启</button>
+      </div>
+      <div class="btns3" style="grid-template-columns:1fr 1fr">
+        <button id="updPage">打开发布页</button>
+        <button id="updCancel" disabled>取消下载</button>
+      </div>
+      <details style="margin-top:10px">
+        <summary>高级：更新源与 token</summary>
+        <div class="row" style="margin-top:8px"><label>自动检查</label>
+          <input type="checkbox" id="updAuto" style="width:auto;margin-left:2px"/>
+          <span class="hint" style="flex:1">启动时静默查一次（6 小时一次）</span></div>
+        <div class="row" style="margin-top:6px"><label>只读 token</label>
+          <input type="password" id="updToken" placeholder="仓库公开可留空"/></div>
+        <div class="tokw"><button id="updSave" style="flex:1">保存设置</button></div>
+        <div class="hint">仓库若是私有的，匿名的更新查询会 404；在 GitHub → Settings →
+          Developer settings → Personal access tokens 生成一个只有 <b>repo</b> 读权限的
+          token 填进来即可（存在本机 config.json，不外传）。</div>
+      </details>
+      <div class="hint">更新只动 <b>exe 自己</b>：新文件下载到同目录并校验 sha256，
+        退出后由一段脚本替换再重启，配置和价格表都保留。</div>
     </div>
 
     <footer>改动会自动保存并立即重推 · 建议保持本页开着</footer>
@@ -1533,14 +1721,148 @@ async function poll(){
   try{
     const s = await (await fetch("/api/state")).json();
     renderStatus(s);
+    renderUpdate(s.update, s.version);
     refreshPreview(false);
   }catch(e){}
+}
+
+// ---------------- 版本与更新 ----------------
+const REPO = "blackinkvc/divoom-minitoo-windows";
+let UPD = null;
+
+function updAct(act, extra){
+  return fetch("/api/update", {method:"POST", headers:{"Content-Type":"application/json"},
+    body: JSON.stringify(Object.assign({act:act}, extra||{}))}).then(r=>r.json());
+}
+
+function renderUpdate(u, ver){
+  if(!u) return;
+  UPD = u;
+  const st = u.state || "idle", info = u.info || {};
+  const has = !!info.has_new, ready = st === "ready";
+  const cur = "v" + (u.cur_ver || ver || "?");
+
+  // 顶部徽章：有新版变金色，点一下就是检查更新
+  const bd = $("verBadge");
+  bd.textContent = cur + (has ? " · 有新版" : "");
+  bd.className = "badge click" + (has ? " up" : "");
+  bd.title = has ? ("发现新版 v" + info.latest + "，点开下面的「版本与更新」") : "点一下检查更新";
+
+  const box = $("updBox"), bar = $("updBar");
+  $("updSub").textContent = "当前 " + cur;
+  let cls = "upd", msg = "";
+  if(st === "checking"){
+    msg = "正在连接 GitHub 查最新版本…";
+  } else if(st === "downloading"){
+    msg = "正在下载新版… " + (u.pct || 0) + "%";
+  } else if(st === "ready"){
+    cls = "upd ok";
+    msg = "新版已下载并校验通过，点「下载并重启」完成更新。";
+  } else if(st === "applying"){
+    cls = "upd warn";
+    msg = "正在重启并替换程序… 页面稍后会连不上，属于正常。";
+  } else if(st === "error"){
+    cls = "upd err";
+    msg = "⚠ " + (u.error || "出错了");
+  } else if(info.ok !== undefined && has){
+    cls = "upd warn";
+    msg = "<b>发现新版 v" + info.latest + "</b>" +
+          (info.published ? " · 发布于 " + info.published : "") +
+          (info.size_h ? " · " + info.size_h : "");
+    if(info.prerelease) msg += " · 预发布";
+    if(!u.can_apply && info.apply_why) msg += "<br/>" + info.apply_why;
+    if(info.error_no_asset) msg += "<br/>" + info.error_no_asset;
+  } else if(info.ok){
+    cls = "upd ok";
+    msg = "已是最新版本 " + cur + (info.published ? "（发布 " + info.published + "）" : "");
+  } else if(u.msg){
+    msg = u.msg;
+  } else {
+    msg = "还没检查过。点「检查更新」问问 GitHub。";
+  }
+  box.className = cls; box.innerHTML = msg;
+  if(info.notes && has) box.innerHTML += `<div class="updnotes">${esc(info.notes)}</div>`;
+
+  bar.className = "bar" + ((st === "downloading") ? " on" : "");
+  bar.firstElementChild.style.width = (u.pct || 0) + "%";
+  $("updGot").textContent = (st === "downloading")
+    ? fmtSize(u.got) + " / " + fmtSize(u.total) : "";
+  $("updPct").textContent = (st === "downloading") ? (u.pct || 0) + "%" : "";
+
+  $("updCheck").disabled = (st === "checking" || st === "downloading");
+  $("updCheck").textContent = st === "checking" ? "检查中…" : "检查更新";
+  $("updGo").disabled = !(ready || (has && st !== "applying" && st !== "downloading"));
+  const canApply = u.can_apply !== false;
+  $("updGo").textContent = ready ? (canApply ? "下载完成 · 重启更新" : "重新下载")
+    : (canApply ? "下载并重启" : "仅下载新版");
+  $("updCancel").disabled = st !== "downloading";
+}
+
+async function doCheck(){
+  $("updCheck").disabled = true;
+  $("updCheck").textContent = "检查中…";
+  $("updBox").className = "upd";
+  $("updBox").textContent = "正在连接 GitHub 查最新版本…";
+  try{
+    const r = await updAct("check");
+    if(!r.ok && r.error){
+      $("updBox").className = "upd err";
+      $("updBox").textContent = "⚠ " + r.error;
+      return;
+    }
+  }catch(e){
+    $("updBox").className = "upd err";
+    $("updBox").textContent = "⚠ 请求失败：" + e;
+    return;
+  }
+  setTimeout(poll, 800);
+}
+
+async function doGo(){
+  if(!UPD) return;
+  if(UPD.state === "ready"){
+    if(!confirm("现在替换程序并重启？\n\n副屏会中断几秒，配置、价格表、按键绑定都保留。")) return;
+    const r = await updAct("apply");
+    if(!r.ok || !r.restart){
+      $("updBox").className = "upd err";
+      $("updBox").textContent = "⚠ " + (r.error || "替换失败，试试手动下载");
+      return;
+    }
+    document.body.innerHTML =
+      '<div style="display:flex;height:100vh;align-items:center;justify-content:center;'
+      + 'flex-direction:column;gap:12px;color:#8b93a7;font:14px system-ui;text-align:center">'
+      + '<div style="font-size:20px;color:#e6e8ee">正在更新并重启…</div>'
+      + '<div>程序退出后会自动替换成新版再打开，大约 5–10 秒。</div>'
+      + '<div style="color:#5a6070">如果它没自己回来，双击桌面上的 MiniToo 看板即可。</div></div>';
+    return;
+  }
+  const r = await updAct("download");
+  if(!r.ok){
+    $("updBox").className = "upd err";
+    $("updBox").textContent = "⚠ " + (r.error || "下载启动失败");
+    return;
+  }
+  setTimeout(poll, 500);
+}
+
+function fmtSize(n){
+  n = Number(n) || 0;
+  if(n < 1024) return n + " B";
+  if(n < 1048576) return (n/1024).toFixed(0) + " KB";
+  if(n < 1073741824) return (n/1048576).toFixed(1) + " MB";
+  return (n/1073741824).toFixed(2) + " GB";
+}
+function esc(s){
+  return String(s).replace(/[&<>]/g, c=>({"&":"&amp;","<":"&lt;",">":"&gt;"}[c]));
 }
 
 async function boot(){
   fillSelect($("layout"), LAYOUTS); fillSelect($("theme"), THEMES);
   const s = await (await fetch("/api/state")).json();
   CFG = s.cfg; KEYACTS = s.keyacts || {}; apply(CFG); fillTokens(s.tokens); renderStatus(s);
+  renderUpdate(s.update, s.version);
+  $("updAuto").checked = CFG.update_auto !== false;
+  $("updToken").value = CFG.update_token || "";
 
   ["layout","theme","show_sec","show_date","show_week","transport","bg",
    "bright_channel","mirror","mirror_stretch","mirror_sharp"].forEach(id=>{
@@ -1602,6 +1924,24 @@ async function boot(){
   $("btnNext").onclick = ()=> act("next");
   $("btnQuitTop").onclick = quitApp;
   $("btnQuit").onclick = quitApp;
+
+  // 版本与更新
+  $("verBadge").onclick = ()=> doCheck();
+  $("updCheck").onclick = ()=> doCheck();
+  $("updGo").onclick = doGo;
+  $("updCancel").onclick = ()=>{ updAct("cancel").then(poll); };
+  $("updPage").onclick = ()=>{
+    const u = UPD || {}, info = u.info || {};
+    window.open(info.page || ("https://github.com/" + REPO + "/releases"), "_blank");
+  };
+  $("updSave").onclick = async ()=>{
+    const r = await updAct("save", {token: $("updToken").value.trim(), auto: $("updAuto").checked});
+    $("updBox").className = "upd ok";
+    $("updBox").textContent = r.ok
+      ? ("已保存" + ($("updToken").value.trim() ? "（token 只存在本机）" : "（未填 token）") +
+         "，重新点「检查更新」试试。")
+      : ("保存失败：" + (r.error || "未知"));
+  };
   $("btnPush").onclick = async ()=>{ await fetch("/api/action", {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify({act:"push"})}); poll(); };
   $("btnPause").onclick = async ()=>{ await fetch("/api/action", {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify({act:"toggle"})}); poll(); };
   $("btnRe").onclick = async ()=>{ await fetch("/api/action", {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify({act:"reconnect"})}); poll(); };
@@ -1674,7 +2014,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         p = urlparse(self.path).path
         if p in ("/", "/index.html"):
-            self._send(200, PAGE.encode("utf-8"), "text/html; charset=utf-8")
+            self._send(200, page_html().encode("utf-8"), "text/html; charset=utf-8")
         elif p in ("/clock", "/clock.html"):
             self._send(200, clock_html().encode("utf-8"), "text/html; charset=utf-8")
         elif p in ("/setup", "/setup.html"):
@@ -1685,6 +2025,8 @@ class Handler(BaseHTTPRequestHandler):
                        "text/html; charset=utf-8")
         elif p == "/api/state":
             self._json(self.dash.state())
+        elif p == "/api/update":
+            self._json(self.dash.up_state())
         elif p == "/api/preview.png":
             lay = (parse_qs(urlparse(self.path).query).get("layout") or [None])[0]
             try:
@@ -1797,24 +2139,7 @@ class Handler(BaseHTTPRequestHandler):
                 except Exception:
                     pass
                 self._json({"ok": True, "bye": True})
-
-                def _bye(srv=self.server, dash=d):
-                    try:
-                        srv.shutdown()
-                    except Exception:
-                        pass
-                    try:
-                        srv.server_close()
-                    except Exception:
-                        pass
-                    try:
-                        if dash.link:
-                            dash.link.close()
-                    except Exception:
-                        pass
-                    time.sleep(0.8)
-                    os._exit(0)      # 浏览器还挂着长连接时, 靠这个走干净
-                threading.Thread(target=_bye, daemon=True).start()
+                exit_service(self.server, d)
                 return
             self._json({"ok": True, "paused": d.paused})
         elif p == "/api/learn":
@@ -1888,6 +2213,31 @@ class Handler(BaseHTTPRequestHandler):
             t = save_tokens(rows, data.get("date"))
             d.wake.set()
             self._json({"ok": True, "tokens": t})
+        elif p == "/api/update":
+            act = str(data.get("act") or "state")
+            if act == "check":
+                self._json(d.up_check(by="网页"))
+                return
+            if act == "download":
+                self._json(d.up_download())
+                return
+            if act == "cancel":
+                self._json(d.up_cancel())
+                return
+            if act == "apply":
+                r = d.up_apply()
+                self._json(r)
+                if r.get("restart"):
+                    exit_service(self.server, d, delay=1.2)
+                return
+            if act == "save":
+                d.update_cfg({"update_token": str(data.get("token") or ""),
+                              "update_auto": data.get("auto")})
+                self._json({"ok": True,
+                            "update_token": d.cfg.get("update_token", ""),
+                            "update_auto": d.cfg.get("update_auto", True)})
+                return
+            self._json(d.up_state())
         else:
             self._send(404, b"not found", "text/plain")
 
@@ -1940,6 +2290,43 @@ def make_shortcut(autostart=False):
         return True, "", (r.stdout or "").strip()
     except Exception as e:
         return False, "{0}: {1}".format(type(e).__name__, e), ""
+
+
+def exit_service(srv, dash=None, delay=0.8):
+    """真正结束看板：先让 HTTP 响应发完，再关 socket。
+
+    只 shutdown() 时, --noconsole 打包出来的进程可能留着不走（浏览器挂着
+    长连接 / 线程池没散），所以最后用 os._exit 兜底。"""
+    def _bye():
+        try:
+            srv.shutdown()
+        except Exception:
+            pass
+        try:
+            srv.server_close()
+        except Exception:
+            pass
+        try:
+            if dash is not None and dash.link:
+                dash.link.close()
+        except Exception:
+            pass
+        time.sleep(delay)
+        os._exit(0)
+    threading.Thread(target=_bye, daemon=True).start()
+
+
+def auto_check_update(dash, min_gap=6 * 3600):
+    """启动后静默查一次：默认开、同一次检查日间隔 6 小时。
+    有没有新版都只写日志，不弹任何东西，不打断用屏。"""
+    try:
+        if not dash.cfg.get("update_auto"):
+            return
+        if time.time() - float(dash.cfg.get("update_last") or 0) < min_gap:
+            return
+        dash.up_check(silent=True)
+    except Exception:
+        pass
 
 
 def port_in_use(port: int) -> bool:
@@ -1998,6 +2385,8 @@ def main():
     Handler.dash = dash
     th = threading.Thread(target=dash.loop, daemon=True)
     th.start()
+    # 首屏先让设备跑起来, 4 秒后再静默查一次新版, 不抢带宽也不打断推送
+    threading.Timer(4.0, lambda: auto_check_update(dash)).start()
 
     port = a.port
     # 端口预检: Windows 下 allow_reuse_address 会让两个进程绑同一端口而不报错,

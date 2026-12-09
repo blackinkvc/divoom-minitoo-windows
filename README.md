@@ -55,7 +55,7 @@ announce 只发一次；推完不要再发 `0x45` 切表盘；单份载荷上限
 protocol.py     帧构造、校验和、blob 编码、分块、回包解析
 transport.py    RFCOMM 直连 + COM 回退 + macOS FIFO
 divoom.py       CLI
-dashboard/      看板 Web UI（minitoo_web / minitoo_dash / minitoo_push / clock / setup / guide）
+dashboard/      看板 Web UI（minitoo_web / minitoo_dash / minitoo_push / minitoo_update / clock / setup / guide）
 tests/          15 个协议单测
 docs/           协议逆向记录与修复补丁
 ```

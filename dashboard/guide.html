@@ -110,7 +110,18 @@ td code{background:#151b26;border-radius:4px;padding:1px 5px;font-size:12px;colo
   <p>快捷键：<kbd>F</kbd> 全屏 · <kbd>S</kbd> 秒 · <kbd>D</kbd> 日期 · <kbd>T</kbd> 换主题 · <kbd>H</kbd> 12/24 小时。</p>
   <p>页面里的「投到 MiniToo」会把设备切成大字时钟卡片并立刻推一帧。</p>
 
-  <h2>7. 常见问题</h2>
+  <h2>7. 检查更新</h2>
+  <p>页面最下面有「版本与更新」卡片，顶部工具栏那个版本号徽章也能点，效果一样。</p>
+  <ul>
+    <li><b>检查更新</b>：去 GitHub Release 问最新版本，几秒钟出结果。已是最新就显示当前版本和发布日期。</li>
+    <li><b>下载并重启</b>：新 exe 下到程序旁边，逐个校验大小和 sha256，通过后才替换。</li>
+    <li><b>替换怎么做的</b>：点完之后看板先退出，一段脚本把新文件改名覆盖，再把程序重新拉起来。中间副屏会断 5–10 秒，<b>配置、价格表、按键绑定全部保留</b>。</li>
+    <li><b>下载/安装失败</b>：直接点「打开发布页」手动下 zip，解压覆盖 exe 即可。</li>
+    <li><b>提示 404 / 没有权限</b>：仓库是私有的，需要在「高级：更新源与 token」里填一个只有 <b>repo 读权限</b> 的 token；仓库改公开后就无需 token。</li>
+  </ul>
+  <p class="a">更新只动 exe 自己，不会碰 <code>%LOCALAPPDATA%</code> 里的配置，也不会重装。</p>
+
+  <h2>8. 常见问题</h2>
   <p class="q">连不上 / 一直「设备检测中」</p>
   <p class="a">① 关掉手机上的 Divoom App（它一直占着设备）② 确认蓝牙里已配对 MiniToo ③ 换「串口 COM」通道再试 ④ 把设备关机再开。</p>
   <p class="q">推上去的画面闪一下就被顶掉</p>
@@ -122,7 +133,7 @@ td code{background:#151b26;border-radius:4px;padding:1px 5px;font-size:12px;colo
   <p class="q">换了电脑 / 换了设备</p>
   <p class="a">重新走一遍「重看安装引导」，或者在「刷新与传输」里直接改 MAC 再点重连。</p>
 
-  <h2>8. 文件在哪</h2>
+  <h2>9. 文件在哪</h2>
   <table>
     <tr><th>东西</th><th>路径</th></tr>
     <tr><td>配置</td><td><code>%LOCALAPPDATA%\MiniTooDashboard\config.json</code></td></tr>
