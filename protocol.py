@@ -7,6 +7,8 @@ macOS 走 Swift daemon 的 FIFO，Windows 走 pyserial 的 COM 口，共用这�
 import os
 import struct
 
+WIDTH, HEIGHT = 160, 128
+
 
 def checksum(payload: bytes) -> bytes:
     """Swift: sum(payload) 的小端 16 位。"""
@@ -58,11 +60,46 @@ def frames_for_raw(hex_string: str) -> list[bytes]:
     return [frame(bs[0], bytes(bs[1:]))] if bs else []
 
 
+# ---------------------------------------------------------------- rawfile / 回包
+
+def looks_like_hex_text(raw: bytes) -> bool:
+    """判断 rawfile 是文本 hex 描述（插件产出的 "raw 8b ..." 格式）。"""
+    sample = raw[:4096]
+    if b"\x00" in sample:            # 含 NUL 一定是二进制
+        return False
+    try:
+        text = sample.decode("utf-8")
+    except UnicodeDecodeError:
+        return False
+    for line in text.splitlines():
+        line = line.strip().split("#", 1)[0].strip()
+        if not line:
+            continue
+        tokens = line.split()
+        if tokens[0] in ("raw", "face", "brightness", "clock", "json"):
+            return True
+        try:
+            [int(t, 16) for t in tokens]
+            return True
+        except ValueError:
+            return False
+    return False
+
+
 def frames_for_raw_file(path: str) -> list[bytes]:
-    """读 rawfile（每行一条 raw 命令，# 开头是注释），返回帧列表。"""
-    frames: list[bytes] = []
-    with open(path, "r", encoding="utf-8") as fh:
-        for line in fh:
+    """读 rawfile。
+
+    历史实现用文本模式 open(...encoding="utf-8")，任何含非 UTF-8 字节的
+    二进制 rawfile 都会抛 UnicodeDecodeError（补丁文档里那条崩溃）。
+    现在统一二进制读取：文本 hex 描述走解析，其余原样当作已封装的帧。
+    """
+    with open(path, "rb") as fh:
+        raw = fh.read()
+    if not raw:
+        return []
+    if looks_like_hex_text(raw):
+        frames: list[bytes] = []
+        for line in raw.decode("utf-8", "replace").splitlines():
             line = line.strip()
             if not line or line.startswith("#"):
                 continue
@@ -71,7 +108,47 @@ def frames_for_raw_file(path: str) -> list[bytes]:
             if not built:
                 raise ValueError("bad hex line: " + line)
             frames.extend(built)
-    return frames
+        return frames
+    # 二进制：既可能是裸帧，也可能是一整张 JPEG 之类，原样发送
+    return [raw]
+
+
+class Decoder:
+    """从字节流里切出完整帧并校验（对齐设备的 01 ... 02 信封）。"""
+
+    def __init__(self):
+        self.buf = bytearray()
+
+    def feed(self, data: bytes) -> list[bytes]:
+        self.buf.extend(data)
+        out: list[bytes] = []
+        while self.buf:
+            if self.buf[0] != 0x01:
+                del self.buf[0]
+                continue
+            if len(self.buf) < 3:
+                break
+            n = int.from_bytes(self.buf[1:3], "little")
+            if n < 3 or len(self.buf) < n + 4:
+                break
+            raw = bytes(self.buf[:n + 4])
+            del self.buf[:n + 4]
+            if raw[-1] != 0x02:
+                continue
+            if (sum(raw[1:-3]) & 0xFFFF) != int.from_bytes(raw[-3:-1], "little"):
+                continue
+            out.append(raw)
+        return out
+
+
+def parse_resp(raw: bytes) -> tuple[int | None, bytes]:
+    """设备回包 -> (echo_opcode, body)。body 已去掉 0x55 标记。"""
+    if len(raw) < 8 or raw[3] != 0x04 or raw[5] != 0x55:
+        return None, b""
+    return raw[4], bytes(raw[6:-3])
+
+
+HEARTBEAT_PREFIX = bytes.fromhex("04 f7 55")
 
 
 def frames_for_face(face_id: int) -> list[bytes]:
@@ -110,13 +187,40 @@ def framed_packets(data: bytes) -> list[bytes]:
 
 # ---------------------------------------------------------------- 动画载荷
 
+MAX_BLOB = 16000      # 设备单份载荷上限，超了必须降质量
+MAX_CHUNK = 256       # 0x8B 分块大小
+CHUNK_GAP_MS = 12     # 实测稳定值
+
+
 def encode_blob(jpegs: list[bytes], speed_ms: int) -> bytes:
-    """0x23 动画载荷头 + 每帧 01 + BE u32 长度 + JPEG。08 0a = 8x10 cells。"""
+    """0x23 动画载荷头 + 每帧 01 + BE u32 长度 + JPEG。08 0a = 8x10 cells。
+
+    08 x 0A 的 cell 网格对应 8*16=128 高、10*16=160 宽。
+    """
+    if not 1 <= len(jpegs) <= 255:
+        raise ValueError("帧数需在 1..255")
     blob = bytearray([0x23, len(jpegs),
                       (speed_ms >> 8) & 0xFF, speed_ms & 0xFF, 0x08, 0x0A])
     for j in jpegs:
         blob += b"\x01" + struct.pack(">I", len(j)) + j
+    if len(blob) > MAX_BLOB:
+        raise ValueError("载荷 %d 字节超上限 %d，请降低 JPEG 质量或减少帧数"
+                         % (len(blob), MAX_BLOB))
     return bytes(blob)
+
+
+def upload_packets(blob: bytes) -> tuple[bytes, list[bytes]]:
+    """生成 0x8B 上传序列：announce + 逐块 chunk。
+
+    载荷 > 256 字节必须走这个流程：设备要先回 READY 才允许发块，
+    全部收完回 DONE。裸发 model 里的 rawfile 只在 macOS Swift daemon
+    那条路径上被 daemon 自己拆过，Windows 上必须显式分块握手。
+    """
+    total = struct.pack("<I", len(blob))
+    announce = frame(0x8B, b"\x00" + total)
+    chunks = [frame(0x8B, b"\x01" + total + struct.pack("<H", i) + blob[o:o + MAX_CHUNK])
+              for i, o in enumerate(range(0, len(blob), MAX_CHUNK))]
+    return announce, chunks
 
 
 def build_rawfile(blob: bytes) -> str:
