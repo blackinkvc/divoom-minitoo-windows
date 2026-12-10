@@ -1339,6 +1339,13 @@ input[type=range]{flex:1;min-width:0;accent-color:#2b82ff;height:18px}
 main .card{margin-top:0}
 footer{color:#5a6070;font-size:11px;margin-top:14px;text-align:center}
 .hint{color:#6c7486;font-size:11px;margin:4px 0 0}
+.portrow{padding:5px 7px;border-radius:7px;cursor:pointer;font-size:12px;margin-top:3px;
+  color:#9aa4b8;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.portrow:hover{background:#1b2230}
+.portrow b{color:#dfe3ec;font-weight:600}
+.tagx{display:inline-block;margin-left:6px;padding:0 5px;border-radius:5px;font-size:10px;
+  background:#232a38;color:#9aa4b8}
+#row_port input{min-width:0;flex:1}
 .bs{font:11.5px/1.6 ui-monospace,Consolas,monospace;color:#a9b1c3;background:#10141c;
   border:1px solid #222836;border-radius:8px;padding:7px 9px;margin-top:8px}
 .bs.ok{color:#6fe0a2;border-color:#1f6b43}
@@ -1457,7 +1464,10 @@ footer{color:#5a6070;font-size:11px;margin-top:14px;text-align:center}
             <option value="serial">串口 COM</option>
           </select>
         </div>
-        <div class="row" id="row_port"><label>端口</label><input type="text" id="serial_port" placeholder="COM4"/></div>
+        <div class="row" id="row_port"><label>端口</label><input type="text" id="serial_port" placeholder="COM4"/>
+          <button id="btnPorts">扫描</button><button id="btnProbe">探测</button></div>
+        <div class="hint" id="port_list" style="display:none"></div>
+        <div class="hint" id="port_res" style="display:none"></div>
         <div class="row"><label>设备 MAC</label><input type="text" id="mac"/></div>
         <div class="hint">改通道后点「重连」生效</div>
       </div>
@@ -2004,6 +2014,55 @@ async function boot(){
   $("btnPause").onclick = async ()=>{ await fetch("/api/action", {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify({act:"toggle"})}); poll(); };
   $("btnRe").onclick = async ()=>{ await fetch("/api/action", {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify({act:"reconnect"})}); poll(); };
 
+  // 串口扫描 / 探测：插上 USB 线后点「扫描」，多了新口才说明能走线
+  const KIND = {bt:"蓝牙", usb:"USB", other:"其他"};
+  $("btnPorts").onclick = async ()=>{
+    const box = $("port_list"), btn = $("btnPorts");
+    btn.disabled = true; box.style.display = "block"; box.textContent = "扫描中…";
+    try{
+      const r = await (await fetch("/api/action", {method:"POST",
+        headers:{"Content-Type":"application/json"}, body: JSON.stringify({act:"ports"})})).json();
+      if(!r.ok){ box.textContent = r.error || "没找到串口"; return; }
+      const cur = $("serial_port").value.trim();
+      box.innerHTML = r.ports.map(p=>{
+        const tag = KIND[p.kind] || p.kind;
+        const extra = p.kind === "usb" ? " · 线" : (p.kind === "bt" ? " · 无线" : "");
+        const mark = p.device === cur ? " ←当前" : "";
+        return `<div class="portrow" data-p="${p.device}"><b>${p.device}</b>
+          <span class="tagx">${tag}${extra}</span> ${p.description || ""}${mark}</div>`;
+      }).join("");
+      box.querySelectorAll(".portrow").forEach(el=>{
+        el.onclick = ()=>{ $("serial_port").value = el.dataset.p; save(); box.querySelectorAll(".portrow").forEach(x=>x.style.background=""); el.style.background = "#1b2230"; };
+      });
+      const usb = r.ports.filter(p=>p.kind === "usb").length;
+      box.insertAdjacentHTML("afterbegin",
+        `<div style="color:${usb ? "#7fd4a0" : "#c9a227"}">` +
+        (usb ? `发现 ${usb} 个 USB 串口。点一行填进「端口」，再点「探测」——有回包才算这条线能跑协议。`
+             : "没有 USB 串口：插着线也不出现新口。这说明这个 USB 口只供电，控制和推图只能走蓝牙。") +
+        `</div>`);
+    }catch(e){ box.textContent = "扫描失败：" + e; }
+    finally{ btn.disabled = false; }
+  };
+  $("btnProbe").onclick = async ()=>{
+    const port = $("serial_port").value.trim(), box = $("port_res"), btn = $("btnProbe");
+    if(!port) { box.style.display="block"; box.textContent = "先点「扫描」选一个端口。"; return; }
+    btn.disabled = true; box.style.display = "block";
+    box.style.color = "#9aa4b8"; box.textContent = `正在向 ${port} 发探针（最多 3 秒）…`;
+    try{
+      const r = await (await fetch("/api/action", {method:"POST",
+        headers:{"Content-Type":"application/json"}, body: JSON.stringify({act:"probe", port})})).json();
+      box.style.color = r.ok ? "#7fd4a0" : "#e07a7a";
+      box.textContent = r.ok
+        ? `${port} 有协议回包（${r.ms}ms）：${r.reply}`
+        : `${port} 不通：${r.error || "无回包"}`;
+      if(r.ok){
+        $("transport").value = "serial"; togglePort(); save();
+        box.textContent += "  —— 已切到串口通道，点「重连」即可。";
+      }
+    }catch(e){ box.style.color = "#e07a7a"; box.textContent = "探测失败：" + e; }
+    finally{ btn.disabled = false; }
+  };
+
   // 设备按键
   fillSelect($("keyAct"), Object.entries(KEYACTS));
   $("keyLearn").onclick = async ()=>{
@@ -2145,15 +2204,21 @@ class Handler(BaseHTTPRequestHandler):
                             "bright": d.bright})
                 return
             elif act == "ports":
-                ports = []
-                err = ""
-                try:
-                    from serial.tools import list_ports
-                    for it in list_ports.comports():
-                        ports.append({"port": it.device, "desc": it.description or ""})
-                except Exception as e:
-                    err = f"{type(e).__name__}: {e}"
-                self._json({"ok": bool(ports), "ports": ports, "error": err})
+                ports = mp.list_ports()
+                self._json({"ok": bool(ports), "ports": ports,
+                            "error": "" if ports else "没找到任何串口（USB 线插着也不出现新的口，就是设备只供电）"})
+                return
+            elif act == "probe":
+                port = str(data.get("port") or "").strip()
+                if not port:
+                    self._json({"ok": False, "error": "先选一个端口"})
+                    return
+                r = mp.probe_port(port)
+                if r.get("ok"):
+                    d.note(f"USB/串口探测：{port} 有协议回包（{r['ms']}ms）", "ok")
+                else:
+                    d.note(f"USB/串口探测：{port} 没通", "err")
+                self._json(r)
                 return
             elif act == "bluetooth":
                 if not IS_WIN:

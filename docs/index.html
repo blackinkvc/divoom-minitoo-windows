@@ -152,7 +152,7 @@
 <main id="top">
   <div class="wrap">
     <div class="hero">
-      <span class="tag"><b>v1.4.4</b> · Windows 10 / 11 · 免装 Python</span>
+      <span class="tag"><b>v1.4.5</b> · Windows 10 / 11 · 免装 Python</span>
       <h1>把 Divoom MiniToo 当<br><span>Windows 副屏</span>用</h1>
       <p class="lede">160×128 的蓝牙小屏，插上就能显示 CPU / 内存 / 磁盘、时钟、价格牌、Token 单价，还能直接把显示器的一角搬到屏上。机身摇杆一拨就换卡片。</p>
 
@@ -167,7 +167,7 @@
       </div>
 
       <div class="meta">
-        <span><i class="dot"></i><span id="ver">v1.4.4</span></span>
+        <span><i class="dot"></i><span id="ver">v1.4.5</span></span>
         <span id="size">约 32 MB 压缩包</span>
         <span>单文件 exe，不依赖运行时</span>
         <span>蓝牙 RFCOMM / 串口</span>
@@ -255,6 +255,14 @@
       <h2>常见问题</h2>
       <p class="sec-lede"></p>
 
+      <details><summary>能不能不用蓝牙，插 USB 线控制</summary>
+        <p><b>默认不能，USB 口只供电。</b>MiniToo 走的是蓝牙 Classic 的 SPP 通道（Jieli 方案），
+        官方固件没在 USB-C 上开数据通路，官方 App 也只有蓝牙。想亲自验：插线 →
+        「刷新与传输」→ 通道选「串口 COM」→ <b>扫描</b>。如果多出一个 <code>USB</code> 标签的串口，
+        点它再点<b>探测</b>，有回包就说明这条路真能跑，程序会自动切过去。</p>
+        <p>只有 <code>蓝牙</code> 标签的口时，插线仍然有用：供电比电池稳，长时间推图和满亮度不会因掉电发虚。</p>
+      </details>
+
       <details><summary>蓝牙里搜不到 MiniToo</summary>
         <p>先把设备开机并进入可配对状态（长按电源键到指示灯闪）。Windows 设置 → 蓝牙和其他设备 → 添加设备 → 蓝牙，
         名称一般是 <code>Divoom MiniToo-Audio</code>。配对成功后不用管「已连接」的音频通道，程序走的是 RFCOMM。</p>
@@ -307,6 +315,15 @@
       <p class="sec-lede"></p>
 
       <ul class="log">
+        <li>
+          <h3>v1.4.5 <span>2026-12-10</span></h3>
+          <ul>
+            <li>「刷新与传输」加了<b>扫描</b>与<b>探测</b>：插上 USB 线就能看清有没有数据通道，不必猜</li>
+            <li>扫描会区分 <code>蓝牙</code> / <code>USB</code> 串口；点一行即可填入端口</li>
+            <li>探测向端口发一条 <code>Device/GetStorageStatus</code>，有协议回包就自动切到串口通道</li>
+            <li>引导页、README 补上「USB 只供电」的结论与 30 秒自测步骤</li>
+          </ul>
+        </li>
         <li>
           <h3>v1.4.4 <span>2026-12-10</span></h3>
           <ul>

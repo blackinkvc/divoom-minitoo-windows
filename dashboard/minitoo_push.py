@@ -22,6 +22,7 @@
 """
 import argparse
 import io
+import json
 import os
 import socket
 import struct
@@ -182,6 +183,103 @@ class SerialLink:
 
     def close(self):
         self.ser.close()
+
+
+# ---------- 端口枚举与探测 ----------
+def list_ports() -> list:
+    """列出本机所有串口，标出哪条是蓝牙 SPP、哪条是 USB 设备。
+
+    「能不能不插蓝牙」这个问题，答案就在这张表里：如果插上 USB 线后
+    多出一个 kind=usb 的口，说明设备在线上真的开了数据通道；没有就是只供电。
+    """
+    try:
+        from serial.tools import list_ports as lp
+    except ImportError:
+        return []
+    out = []
+    try:
+        items = list(lp.comports())
+    except Exception:
+        return []
+    for p in items:
+        hwid = (p.hwid or "")
+        desc = p.description or ""
+        dev = p.device or ""
+        low = (hwid + " " + desc + " " + dev).lower()
+        if "bthenum" in low or "bluetooth" in low or "spp" in low or "蓝牙" in low:
+            kind = "bt"
+        elif "usb" in low:
+            kind = "usb"
+        elif sys.platform == "darwin" and dev.startswith("/dev/cu.") \
+                and "incoming" not in low and "debug-console" not in low:
+            # macOS 把配对过的蓝牙 SPP 服务直接挂成 /dev/cu.<设备名>
+            kind = "bt"
+        else:
+            kind = "other"
+        out.append({"device": dev, "description": desc, "hwid": hwid,
+                    "vid": p.vid, "pid": p.pid, "kind": kind})
+    order = {"bt": 1, "usb": 0, "other": 2}
+    return sorted(out, key=lambda x: (order.get(x["kind"], 3), x["device"]))
+
+
+def probe_port(port: str, baud: int = 115200, timeout: float = 3.0) -> dict:
+    """往这个口发一条 GET，看有没有设备协议回包。
+
+    拿 `Device/GetStorageStatus` 当探针：它是 FINDINGS 里确认会回 JSON 的少数
+    GET 之一；另外设备的 04 xx 55 短帧和 F7 心跳也一并算「这条线通了」。
+    目的很直接——区分「这是一条能跑协议的数据线」和「这只是个充电口」。
+    """
+    res = {"port": port, "baud": baud, "ok": False, "reply": "",
+           "frames": 0, "ms": None, "error": ""}
+    t0 = time.monotonic()
+    try:
+        import serial
+        ser = serial.Serial(port, baud, bytesize=8, parity="N", stopbits=1,
+                            timeout=0.05, write_timeout=2)
+    except Exception as e:
+        res["error"] = f"打不开 {port}：{e}"
+        return res
+    try:
+        time.sleep(0.2)          # pyserial: 开端口瞬间 DTR/RTS 有毛刺
+        try:
+            ser.reset_input_buffer()
+        except Exception:
+            pass
+        body = json.dumps({"Command": "Device/GetStorageStatus"},
+                          separators=(",", ":")).encode()
+        ser.write(packet(0x01, body))
+        ser.flush()
+        dec = Decoder()
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            n = ser.in_waiting
+            if not n:
+                time.sleep(0.02)
+                continue
+            for raw in dec.feed(ser.read(n)):
+                res["frames"] += 1
+                if raw[3] == 0x01:
+                    text = raw[4:-3].decode("utf-8", "replace")
+                else:
+                    op, payload = parse_resp(raw)
+                    if op is None:
+                        op, payload = raw[3], raw[4:-3]
+                    text = op.to_bytes(1, "big").hex() + " " + payload.hex()
+                if text:
+                    res["reply"] = text[:240]
+                res["ok"] = True
+                res["ms"] = int((time.monotonic() - t0) * 1000)
+                return res
+        res["error"] = (f"端口打开了，但 {timeout:.0f} 秒内没有回包"
+                        "（多半只是供电口，或不是 Divoom 设备）")
+    except Exception as e:
+        res["error"] = f"{type(e).__name__}: {e}"
+    finally:
+        try:
+            ser.close()
+        except Exception:
+            pass
+    return res
 
 
 # ---------- 图像 ----------

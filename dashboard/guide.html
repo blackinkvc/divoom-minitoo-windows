@@ -111,7 +111,17 @@ td code{background:#151b26;border-radius:4px;padding:1px 5px;font-size:12px;colo
   <p>快捷键：<kbd>F</kbd> 全屏 · <kbd>S</kbd> 秒 · <kbd>D</kbd> 日期 · <kbd>T</kbd> 换主题 · <kbd>H</kbd> 12/24 小时。</p>
   <p>页面里的「投到 MiniToo」会把设备切成大字时钟卡片并立刻推一帧。</p>
 
-  <h2>7. 检查更新</h2>
+  <h2>7. 能不能不用蓝牙，插 USB 线控制</h2>
+  <p><b>默认不能。</b>MiniToo 的协议只跑在蓝牙 Classic 的 SPP 通道上（Jieli 方案，VID/PID
+  <code>0x05D6/0x000A</code>），USB-C 口在官方固件里只做供电，不提供数据。官方 App 也只有蓝牙一条路。</p>
+  <p>想亲自确认，30 秒就能测：把线插到电脑，进「刷新与传输」卡片 → 通道选「串口 COM」→ 点<b>扫描</b>。</p>
+  <ul>
+    <li><b>多出一个 USB 串口</b>：点它 → 点<b>探测</b>。有回包说明这条线真能跑协议，程序会直接切到串口通道，之后推图、调亮度都不再走蓝牙。</li>
+    <li><b>只有蓝牙口，没有新口</b>：这个 USB 口只供电。插线仍然有用——供电比电池稳，亮度和长时间推图不会因为掉电发虚，控制照旧走蓝牙。</li>
+  </ul>
+  <p class="a">Windows 上的蓝牙口本身就是个虚拟 COM 口（<code>BTHENUM</code>），扫描会标成「蓝牙」。它和控制用的 RFCOMM 是两条链路，别把「有 COM 口」当成「能走线」。</p>
+
+  <h2>8. 检查更新</h2>
   <p>页面最下面有「版本与更新」卡片，顶部工具栏那个版本号徽章也能点，效果一样。</p>
   <ul>
     <li><b>检查更新</b>：去 GitHub Release 问最新版本，几秒钟出结果。已是最新就显示当前版本和发布日期。</li>
@@ -122,7 +132,7 @@ td code{background:#151b26;border-radius:4px;padding:1px 5px;font-size:12px;colo
   </ul>
   <p class="a">更新只动 exe 自己，不会碰 <code>%LOCALAPPDATA%</code> 里的配置，也不会重装。</p>
 
-  <h2>8. 常见问题</h2>
+  <h2>9. 常见问题</h2>
   <p class="q">双击后浏览器只显示一行 <code>not found</code></p>
   <p class="a">端口 <code>17865</code> 上还挂着旧版看板（常见于开机自启的旧 exe），新版没法起服务，浏览器就被甩到了旧版没有的 <code>/setup</code>。
     1.4.3 起会自动把旧版结束掉再自己起（只结束占端口的那个进程，不动别的）；更老的版本请手动在任务管理器里结束 <code>MiniTooDashboard.exe</code>，再双击新版。</p>
@@ -137,7 +147,7 @@ td code{background:#151b26;border-radius:4px;padding:1px 5px;font-size:12px;colo
   <p class="q">换了电脑 / 换了设备</p>
   <p class="a">重新走一遍「重看安装引导」，或者在「刷新与传输」里直接改 MAC 再点重连。</p>
 
-  <h2>9. 文件在哪</h2>
+  <h2>10. 文件在哪</h2>
   <table>
     <tr><th>东西</th><th>路径</th></tr>
     <tr><td>配置</td><td><code>%LOCALAPPDATA%\MiniTooDashboard\config.json</code></td></tr>

@@ -22,7 +22,7 @@ import time
 import urllib.error
 import urllib.request
 
-APP_VERSION = "1.4.4"
+APP_VERSION = "1.4.5"
 GH_REPO = "blackinkvc/divoom-minitoo-windows"
 FEED = "https://api.github.com/repos/%s/releases/latest" % GH_REPO
 UA = "MiniTooDashboard/" + APP_VERSION
