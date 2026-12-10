@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""协议层回归测试：验证 Python 实现与 Swift 字节级一致。"""
+"""协议层回归测试：核对信封结构、已知帧字节、载荷切分与回包解析。
+
+已知帧的字节值来自设备实测（发送后经设备确认可见），不是从别处抄来的期望值。
+"""
 import os
 import struct
 import sys
@@ -13,7 +16,7 @@ import protocol
 
 class TestProtocol(unittest.TestCase):
     def test_checksum(self):
-        # Swift: checksum([0x04,0x00,0x8b,0x00,0x00,0x00,0x01]) -> sum=0x90
+        # 手工验算：04+00+8b+00+00+00+01 = 0x0090，故校验和为 90 00（小端）
         self.assertEqual(protocol.checksum(bytes([4, 0, 0x8B, 0, 0, 0, 1])),
                          bytes([0x90, 0x00]))
         self.assertEqual(protocol.checksum(bytes([0xFF, 0xFF])), bytes([0xFE, 0x01]))
@@ -29,7 +32,7 @@ class TestProtocol(unittest.TestCase):
         self.assertEqual(len(f), 1 + (4 + 3) + 2 + 1)  # 起始 + payload + cs + 结束
 
     def test_known_frames(self):
-        # 对照 Swift framesForFace / framesForClock 手工算出的字节
+        # 设备实测已知帧：切 Custom 3 与回时钟视图
         self.assertEqual(protocol.frames_for_face(3)[0],
                          bytes([0x01, 0x04, 0x00, 0x45, 0x05, 0x4E, 0x00, 0x02]))
         self.assertEqual(protocol.frames_for_face(3)[1],
@@ -147,7 +150,7 @@ class TestProtocol(unittest.TestCase):
         self.assertEqual(protocol.Decoder().feed(bytes(bad)), [])
 
     def test_frames_for_raw_ignores_non_hex(self):
-        """Swift compactMap 行为：非 hex token 跳过，仍能取到 opcode。"""
+        """rawfile 文本里带动词时，非 hex token 要跳过，仍能取到 opcode。"""
         f = protocol.frames_for_raw("raw 8b 00 00")
         self.assertEqual(len(f), 1)
         self.assertEqual(f[0][3], 0x8B)

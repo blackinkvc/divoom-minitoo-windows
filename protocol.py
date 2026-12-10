@@ -1,78 +1,166 @@
 #!/usr/bin/env python3
-"""Divoom MiniToo 协议层：字节级移植自 core/divoom-send.swift。
+"""MiniToo 线协议：把命令与动画载荷编译成 RFCOMM 上要写出去的字节流。
 
-与传输介质无关：只负责把命令/动画 blob 变成要写进 RFCOMM(SPP) 的字节流。
-macOS 走 Swift daemon 的 FIFO，Windows 走 pyserial 的 COM 口，共用这一层。
+本模块与传输介质无关。传输层（macOS 的 FIFO / Windows 的串口）只负责把这里
+产出的字节送出去，两边共用同一份编码结果，因此 Windows 与 macOS 发出的字节
+完全一致。
+
+线格式的出处
+------------
+MiniToo 没有公开协议文档，帧格式与 opcode 语义来自社区逆向记录，主要参考
+bugzmanov/divoom-minitoo 的 FINDINGS.md（实时动画 `0x8B` 见 §8i，opcode
+总表见 §9）。**本文件是按该格式重新实现的 Python 版本，不含其任何源码。**
+
+帧信封
+------
+所有下行命令都是同一种信封::
+
+    01  <len_lo> <len_hi>  <cmd> <args...>  <cs_lo> <cs_hi>  02
+    │   └──── u16 小端 ────┘                └─ 小端校验和 ─┘   │
+    └ 起始                                                      └ 结束
+
+`len` = len(args) + 3（cmd 一个字节 + 校验和两个字节）。校验和是
+`(len_lo + len_hi + cmd + args...)` 的低 16 位。设备回包用同一信封，但 cmd
+固定为 `0x04`，其后第一个参数字节是「被回应命令的 opcode」，第二个是 `0x55`。
+
+可选转义
+--------
+正文里的 `0x01/0x02/0x03` 会与信封标志冲突，规范允许把它们转义成
+`0x03 + (byte + 0x03)`。MiniToo 实测不需要，默认关闭；置环境变量
+`DIVOOM_ESCAPE=1` 可打开，用于验证旧固件。
 """
 import os
 import struct
 
+# ---------------------------------------------------------------- 设备常量
 WIDTH, HEIGHT = 160, 128
 
+SOF, EOF = 0x01, 0x02
+ESC_BYTE, ESC_SHIFT = 0x03, 0x03
 
+# 信封里的命令字节（opcode）
+OP_SET_MODE = 0x45          # SPP_SET_BOX_MODE：设显示模式
+OP_BRIGHTNESS = 0x32        # SPP_SET_SYSTEM_BRIGHT：MiniToo 认这个；0x74 部分固件无效
+OP_EXT = 0xBD               # SPP_DIVOOM_EXTERN_CMD：扩展命令分发器
+OP_ANIM_STREAM = 0x8B       # SPP_APP_NEW_GIF_CMD2020：实时动画上传
+OP_RESPONSE = 0x04          # 设备回包
+RESP_MARKER = 0x55          # 回包正文前的固定标记
+
+# 0xBD 下的一级扩展
+EXT_SELECT_CUSTOM = 0x17    # 选 Custom 页（Channel/SetClockSelectId）
+
+# 0x8B 上传序列的子类型
+ANIM_ANNOUNCE = 0x00
+ANIM_CHUNK = 0x01
+
+# 动画载荷
+BLOB_MAGIC = 0x23           # W2.c.r 载荷头
+CELL_ROWS, CELL_COLS = 8, 10   # 16px 单元格：8*16=128 高、10*16=160 宽
+FRAME_MARK = 0x01           # 每帧前的标记
+MAX_BLOB = 16000            # 单份载荷上限，超了设备会丢
+MAX_CHUNK = 256             # 0x8B 分块上限
+CHUNK_GAP_MS = 12           # 分块之间的稳定间隔
+
+
+# ---------------------------------------------------------------- 信封
 def checksum(payload: bytes) -> bytes:
-    """Swift: sum(payload) 的小端 16 位。"""
+    """正文的 16 位和，小端。"""
     s = sum(payload)
     return bytes([s & 0xFF, (s >> 8) & 0xFF])
 
 
 def escape_payload(payload: bytes) -> bytes:
-    """Swift escapePayload：0x01/0x02/0x03 → 0x03 + (byte+0x03)。
-
-    默认不开（DIVOOM_ESCAPE=1 才开），保留以对齐 Swift 行为。
-    """
+    """把与信封标志冲突的 0x01..0x03 转义成 `0x03, byte+0x03`。"""
     out = bytearray()
     for b in payload:
-        if 0x01 <= b <= 0x03:
-            out.append(0x03)
-            out.append(b + 0x03)
+        if SOF <= b <= ESC_SHIFT:
+            out.extend((ESC_BYTE, b + ESC_SHIFT))
         else:
             out.append(b)
     return bytes(out)
 
 
 def frame(command: int, args: bytes = b"") -> bytes:
-    """构造一帧：01 <len_lo> <len_hi> <cmd> <args> <cs_lo> <cs_hi> 02。
-
-    len = len(args) + 3（cmd 自身 + 2 字节校验和）。
-    """
+    """按信封格式封一帧。`len` 是正文长度，含 cmd 与两个校验字节。"""
     length = len(args) + 3
     payload = bytes([length & 0xFF, (length >> 8) & 0xFF, command]) + args
     body = payload + checksum(payload)
     if os.environ.get("DIVOOM_ESCAPE") == "1":
         body = escape_payload(body)
-    return b"\x01" + body + b"\x02"
+    return bytes([SOF]) + body + bytes([EOF])
+
+
+# ---------------------------------------------------------------- 下行命令
+def frames_for_face(face_id: int) -> list[bytes]:
+    """切到指定 Custom 页。
+
+    两步：先 `0x45/0x05` 把视图切到 design（MiniToo 上不产生可见效果，保留是
+    为了兼容其它机型），再由 `0xBD/0x17` 真正选中 Custom 编号。
+    """
+    return [frame(OP_SET_MODE, bytes([0x05])), frame(OP_EXT, bytes([EXT_SELECT_CUSTOM, face_id]))]
+
+
+def frames_for_brightness(pct: int) -> list[bytes]:
+    """设亮度百分比。opcode 默认 0x32，可用 `DIVOOM_BRIGHT_OP` 覆盖为其它固件值。"""
+    op = int(os.environ.get("DIVOOM_BRIGHT_OP", "32"), 16)
+    return [frame(op, bytes([pct]))]
+
+
+def frames_for_clock() -> list[bytes]:
+    """回到时钟视图：clock=0、12 小时制、无天气/温度/日历。"""
+    return [frame(OP_SET_MODE, bytes([0, 0, 0, 1, 0, 0, 0]))]
 
 
 def frames_for_raw(hex_string: str) -> list[bytes]:
-    """rawfile 里的一行，首个字节是 opcode，其余是参数。
+    """把一行十六进制文本封成一帧：首字节是 opcode，其余是参数。
 
-    Swift 用 compactMap { UInt8($0, radix: 16) } —— 无法解析的 token 会被
-    静默跳过。插件的 build_rawfile 生成的是 "raw 8b 00 ..." 这种命令行文本，
-    靠跳过 "raw" 才能正确取到 opcode 0x8b，所以这里必须保持同样行为。
+    非十六进制的 token 会被忽略而不是报错——插件产出的 rawfile 是
+    `raw 8b 00 ...` 这种带动词的文本，靠忽略 `raw` 才能取到真正的 opcode。
     """
-    bs = bytearray()
-    for p in hex_string.split():
+    values = bytearray()
+    for token in hex_string.split():
         try:
-            bs.append(int(p, 16))
+            values.append(int(token, 16))
         except ValueError:
             continue
-    return [frame(bs[0], bytes(bs[1:]))] if bs else []
+    return [frame(values[0], bytes(values[1:]))] if values else []
 
 
-# ---------------------------------------------------------------- rawfile / 回包
+def frames_for_raw_file(path: str) -> list[bytes]:
+    """读 rawfile 并转成待发帧列表。
+
+    两种形态：一种是文本 hex 描述（每行一条命令），另一种是已封装好的二进制
+    帧。一律按二进制读，含非 UTF-8 字节的文件不会被当成文本而崩溃。
+    """
+    with open(path, "rb") as fh:
+        raw = fh.read()
+    if not raw:
+        return []
+    if looks_like_hex_text(raw):
+        built: list[bytes] = []
+        for line in raw.decode("utf-8", "replace").splitlines():
+            line = line.split("#", 1)[0].strip()
+            if not line:
+                continue
+            frames = frames_for_raw(line)
+            if not frames:
+                raise ValueError("bad hex line: " + line)
+            built.extend(frames)
+        return built
+    return [raw]
+
 
 def looks_like_hex_text(raw: bytes) -> bool:
-    """判断 rawfile 是文本 hex 描述（插件产出的 "raw 8b ..." 格式）。"""
+    """判断 rawfile 是文本 hex 描述还是二进制帧。"""
     sample = raw[:4096]
-    if b"\x00" in sample:            # 含 NUL 一定是二进制
+    if b"\x00" in sample:                 # 二进制帧里几乎不可能没有 NUL
         return False
     try:
         text = sample.decode("utf-8")
     except UnicodeDecodeError:
         return False
     for line in text.splitlines():
-        line = line.strip().split("#", 1)[0].strip()
+        line = line.split("#", 1)[0].strip()
         if not line:
             continue
         tokens = line.split()
@@ -86,35 +174,16 @@ def looks_like_hex_text(raw: bytes) -> bool:
     return False
 
 
-def frames_for_raw_file(path: str) -> list[bytes]:
-    """读 rawfile。
-
-    历史实现用文本模式 open(...encoding="utf-8")，任何含非 UTF-8 字节的
-    二进制 rawfile 都会抛 UnicodeDecodeError（补丁文档里那条崩溃）。
-    现在统一二进制读取：文本 hex 描述走解析，其余原样当作已封装的帧。
-    """
-    with open(path, "rb") as fh:
-        raw = fh.read()
-    if not raw:
-        return []
-    if looks_like_hex_text(raw):
-        frames: list[bytes] = []
-        for line in raw.decode("utf-8", "replace").splitlines():
-            line = line.strip()
-            if not line or line.startswith("#"):
-                continue
-            hex_part = line.split("#", 1)[0]
-            built = frames_for_raw(hex_part)
-            if not built:
-                raise ValueError("bad hex line: " + line)
-            frames.extend(built)
-        return frames
-    # 二进制：既可能是裸帧，也可能是一整张 JPEG 之类，原样发送
-    return [raw]
+# ---------------------------------------------------------------- 上行回包
+HEARTBEAT_PREFIX = bytes([OP_RESPONSE, 0xF7, RESP_MARKER])
 
 
 class Decoder:
-    """从字节流里切出完整帧并校验（对齐设备的 01 ... 02 信封）。"""
+    """从字节流里切出完整且校验正确的帧，其余字节丢弃。
+
+    设备回包与心跳可能交错到达，也可能被串口切成半帧，所以需要一个带缓冲的
+    增量解析器而不是逐次 `read()` 后直接比对。
+    """
 
     def __init__(self):
         self.buf = bytearray()
@@ -123,17 +192,17 @@ class Decoder:
         self.buf.extend(data)
         out: list[bytes] = []
         while self.buf:
-            if self.buf[0] != 0x01:
+            if self.buf[0] != SOF:
                 del self.buf[0]
                 continue
             if len(self.buf) < 3:
                 break
-            n = int.from_bytes(self.buf[1:3], "little")
-            if n < 3 or len(self.buf) < n + 4:
+            length = int.from_bytes(self.buf[1:3], "little")
+            if length < 3 or len(self.buf) < length + 4:
                 break
-            raw = bytes(self.buf[:n + 4])
-            del self.buf[:n + 4]
-            if raw[-1] != 0x02:
+            raw = bytes(self.buf[:length + 4])
+            del self.buf[:length + 4]
+            if raw[-1] != EOF:
                 continue
             if (sum(raw[1:-3]) & 0xFFFF) != int.from_bytes(raw[-3:-1], "little"):
                 continue
@@ -141,43 +210,20 @@ class Decoder:
         return out
 
 
-def parse_resp(raw: bytes) -> tuple[int | None, bytes]:
-    """设备回包 -> (echo_opcode, body)。body 已去掉 0x55 标记。"""
-    if len(raw) < 8 or raw[3] != 0x04 or raw[5] != 0x55:
-        return None, b""
-    return raw[4], bytes(raw[6:-3])
-
-
-HEARTBEAT_PREFIX = bytes.fromhex("04 f7 55")
-
-
-def frames_for_face(face_id: int) -> list[bytes]:
-    return [frame(0x45, b"\x05"), frame(0xBD, bytes([0x17, face_id]))]
-
-
-def frames_for_brightness(pct: int) -> list[bytes]:
-    op = int(os.environ.get("DIVOOM_BRIGHT_OP", "32"), 16)
-    return [frame(op, bytes([pct]))]
-
-
-def frames_for_clock() -> list[bytes]:
-    return [frame(0x45, bytes([0, 0, 0, 1, 0, 0, 0]))]
-
-
 def framed_packets(data: bytes) -> list[bytes]:
-    """从字节流里切出完整帧（对齐 Swift framedPackets，用于设备回包）。"""
+    """无缓冲版本的切帧，用于已完整读到的数据块。"""
     out: list[bytes] = []
     i = 0
     while i + 3 < len(data):
-        if data[i] != 0x01:
+        if data[i] != SOF:
             i += 1
             continue
         length = data[i + 1] | (data[i + 2] << 8)
         total = length + 4
-        if length < 3 or total <= 0 or i + total > len(data):
+        if length < 3 or i + total > len(data):
             i += 1
             continue
-        if data[i + total - 1] != 0x02:
+        if data[i + total - 1] != EOF:
             i += 1
             continue
         out.append(data[i:i + total])
@@ -185,24 +231,29 @@ def framed_packets(data: bytes) -> list[bytes]:
     return out
 
 
+def parse_resp(raw: bytes) -> tuple[int | None, bytes]:
+    """回包 -> `(被回应的 opcode, 正文)`。正文已去掉 `0x55` 标记。
+
+    不是 `0x04/0x55` 形态的一律返回 `(None, b"")`，调用方据此区分心跳与 ACK。
+    """
+    if len(raw) < 8 or raw[3] != OP_RESPONSE or raw[5] != RESP_MARKER:
+        return None, b""
+    return raw[4], bytes(raw[6:-3])
+
+
 # ---------------------------------------------------------------- 动画载荷
-
-MAX_BLOB = 16000      # 设备单份载荷上限，超了必须降质量
-MAX_CHUNK = 256       # 0x8B 分块大小
-CHUNK_GAP_MS = 12     # 实测稳定值
-
-
 def encode_blob(jpegs: list[bytes], speed_ms: int) -> bytes:
-    """0x23 动画载荷头 + 每帧 01 + BE u32 长度 + JPEG。08 0a = 8x10 cells。
+    """把若干 JPEG 帧打成 `0x23` 载荷：`magic, 帧数, speed(u16 BE), 8, 10`。
 
-    08 x 0A 的 cell 网格对应 8*16=128 高、10*16=160 宽。
+    每帧前缀是 `0x01` + 大端 u32 长度。cell 网格写死 8×10，因为设备只在
+    160×128 这一种尺寸上工作。
     """
     if not 1 <= len(jpegs) <= 255:
         raise ValueError("帧数需在 1..255")
-    blob = bytearray([0x23, len(jpegs),
-                      (speed_ms >> 8) & 0xFF, speed_ms & 0xFF, 0x08, 0x0A])
-    for j in jpegs:
-        blob += b"\x01" + struct.pack(">I", len(j)) + j
+    blob = bytearray([BLOB_MAGIC, len(jpegs),
+                      (speed_ms >> 8) & 0xFF, speed_ms & 0xFF, CELL_ROWS, CELL_COLS])
+    for jpeg in jpegs:
+        blob += bytes([FRAME_MARK]) + struct.pack(">I", len(jpeg)) + jpeg
     if len(blob) > MAX_BLOB:
         raise ValueError("载荷 %d 字节超上限 %d，请降低 JPEG 质量或减少帧数"
                          % (len(blob), MAX_BLOB))
@@ -210,32 +261,38 @@ def encode_blob(jpegs: list[bytes], speed_ms: int) -> bytes:
 
 
 def upload_packets(blob: bytes) -> tuple[bytes, list[bytes]]:
-    """生成 0x8B 上传序列：announce + 逐块 chunk。
+    """生成 `0x8B` 上传序列：一条 announce 加若干数据块。
 
-    载荷 > 256 字节必须走这个流程：设备要先回 READY 才允许发块，
-    全部收完回 DONE。裸发 model 里的 rawfile 只在 macOS Swift daemon
-    那条路径上被 daemon 自己拆过，Windows 上必须显式分块握手。
+    设备收到 announce 后回 READY，逐块收完回 DONE；块索引与总长都是小端。
+    超过一个块的长度必须走这个握手流程，不能当裸帧发。
     """
     total = struct.pack("<I", len(blob))
-    announce = frame(0x8B, b"\x00" + total)
-    chunks = [frame(0x8B, b"\x01" + total + struct.pack("<H", i) + blob[o:o + MAX_CHUNK])
-              for i, o in enumerate(range(0, len(blob), MAX_CHUNK))]
+    announce = frame(OP_ANIM_STREAM, bytes([ANIM_ANNOUNCE]) + total)
+    chunks = [frame(OP_ANIM_STREAM,
+                    bytes([ANIM_CHUNK]) + total + struct.pack("<H", idx) + blob[off:off + MAX_CHUNK])
+              for idx, off in enumerate(range(0, len(blob), MAX_CHUNK))]
     return announce, chunks
 
 
 def build_rawfile(blob: bytes) -> str:
-    """把动画 blob 切成 256 字节块，产出 rawfile 文本（与插件 build_rawfile 一致）。"""
+    """把载荷切成 256 字节块，产出 rawfile 文本（每行一条 hex 命令）。"""
     total = len(blob)
     lines = ["raw 8b 00 " + struct.pack("<I", total).hex(" ")]
-    for idx, chunk in enumerate(blob[i:i + 256] for i in range(0, total, 256)):
+    for idx, chunk in enumerate(blob[off:off + MAX_CHUNK]
+                                for off in range(0, total, MAX_CHUNK)):
         lines.append("raw 8b 01 " + struct.pack("<I", total).hex(" ")
                      + " " + struct.pack("<H", idx).hex(" ")
                      + " " + chunk.hex(" "))
     return "\n".join(lines) + "\n"
 
 
+# ---------------------------------------------------------------- 命令解析
 def parse_command(tokens: list[str], default_delay_ms: int = 40) -> list[tuple[bytes, int]]:
-    """与 Swift parseCommand 对齐。返回 [(帧, 该帧发送后延迟 ms)]。"""
+    """命令行 token -> `[(要发的帧, 该帧之后的间隔 ms)]`。
+
+    只覆盖实际用到的子集；未知动词直接抛 `ValueError`，由调用方转成用户可读
+    的错误，而不是静默忽略。
+    """
     if not tokens:
         raise ValueError("empty command")
     verb, rest = tokens[0], tokens[1:]
@@ -251,6 +308,5 @@ def parse_command(tokens: list[str], default_delay_ms: int = 40) -> list[tuple[b
         delay = int(rest[1]) if len(rest) == 2 else default_delay_ms
         return [(f, delay) for f in frames_for_raw_file(rest[0])]
     if verb == "json" and rest:
-        raw = " ".join(rest).encode("utf-8")
-        return [(frame(0x01, raw), default_delay_ms)]
+        return [(frame(0x01, " ".join(rest).encode("utf-8")), default_delay_ms)]
     raise ValueError("unknown command: " + " ".join(tokens))

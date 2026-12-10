@@ -2,7 +2,7 @@
 """Divoom MiniToo 跨平台发送器 CLI。
 
 兼容原 core/dv 的命令语法，但协议层是纯 Python（protocol.py），
-macOS 走 Swift daemon FIFO，Windows 走 pyserial COM 口。
+macOS 走外部 daemon 的 FIFO，Windows 走 pyserial COM 口（daemon 不在本仓库，见 NOTICE.md）。
 
 用法：
   python3 divoom.py ports                       # 列出蓝牙串口（Windows）
@@ -79,7 +79,7 @@ def cmd_status(args):
     else:
         t = transport.MacFifoTransport()
         print("FIFO:", str(t.fifo), "存在" if t.fifo.exists() else "不存在")
-        print("链路:", "OK（daemon 在跑）" if t.fifo.exists() else "未就绪 — 请先启动 Swift daemon")
+        print("链路:", "OK（daemon 在跑）" if t.fifo.exists() else "未就绪 — 请先启动蓝牙 daemon（见 NOTICE.md）")
 
 
 def platform_name():

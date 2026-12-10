@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """跨平台 SPP 传输层。
 
-macOS: 复用已构建的 Swift daemon（IOBluetooth），命令写 /tmp/divoom.fifo。
+macOS: 复用外部 daemon（IOBluetooth），命令文本写 /tmp/divoom.fifo。
 Windows: 已配对设备暴露为虚拟 COM 口，用 pyserial 按 MAC 找到 outgoing 口直写。
 协议字节由 protocol.py 生成，两边完全一致。
+
+外部 daemon 不在本仓库内，需用户自行获取；出处与许可说明见 NOTICE.md。
 """
 import os
 import platform
@@ -270,7 +272,7 @@ class WinSerialTransport(BlobUploadMixin):
     """Windows SPP：打开 COM 口，按帧写入。
 
     一次会话内保持串口打开；帧间按 delay_ms 休眠。写失败会重开一次串口重试
-    （对应 Swift 的 ensureChannelOpen：睡眠/手机抢连会掉链）。
+    （设备行为：睡眠或手机抢连会让链路掉线，需要重连一次）。
 
     注意这是回退路径：COM 口每条新连接首包容易丢、READY 等待约 2.4s，
     能用 RFCOMM 就别用这个。
