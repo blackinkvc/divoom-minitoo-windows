@@ -665,7 +665,8 @@ class Handler(BaseHTTPRequestHandler):
                     "mac": MAC,
                     "model": "Divoom MiniToo (160x128)",
                     "link": rt.get("link") or "",
-                    "daemon": self._daemon_alive(),
+                    "daemon": FIFO.exists(),      # 可用链路：FIFO 在才算数
+                    "proc": self._daemon_alive(), # 原始进程，可能占着蓝牙却没有 FIFO
                     "fifo": FIFO.exists(),
                     "toolkit": str(TOOLKIT),
                     "toolkit_ok": DV.exists(),
@@ -750,7 +751,7 @@ class Handler(BaseHTTPRequestHandler):
         原来只看「守卫进程在不在」，一次性连接能推图时也一直显示未连接。
         """
         rt = rt or RUNTIME
-        if FIFO.exists() and _daemon_alive():
+        if FIFO.exists():
             return True
         try:
             base = max(8.0, float(STATE.get("interval", 3)) * 2.5)
