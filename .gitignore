@@ -14,3 +14,7 @@ dashboard/minitoo-update.bat
 dashboard/update-failed.txt
 dashboard/*.part
 dashboard/MiniTooDashboard/
+
+# macOS 插件运行产物
+plugin/macos/data/
+plugin/macos/*.png

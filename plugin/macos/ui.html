@@ -1,0 +1,363 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>Divoom MiniToo</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+  :root{
+    --bg:#f6f7f9;--panel:#fff;--line:#e3e5e9;--ink:#14161a;
+    --dim:#6b7280;--acc:#0f766e;--ok:#0e8a4f;--warn:#b4530a;--err:#b91c1c;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);
+       font:13px/1.5 -apple-system,"PingFang SC","Helvetica Neue",Arial,sans-serif}
+  header{display:flex;align-items:center;gap:8px;flex-wrap:wrap;
+         padding:9px 12px;background:var(--panel);border-bottom:1px solid var(--line)}
+  header b{font-weight:600}
+  .badge{font-size:11px;padding:2px 7px;border-radius:10px;background:#eef2f5;color:var(--dim)}
+  .badge.on{background:#e6f6ee;color:var(--ok)}
+  .badge.off{background:#fdeaea;color:var(--err)}
+  .sp{flex:1}
+  button{font:inherit;height:28px;padding:0 10px;border:1px solid var(--line);
+         border-radius:7px;background:#fff;cursor:pointer;white-space:nowrap}
+  button:hover{background:#f2f3f5}
+  button.primary{background:var(--acc);color:#fff;border-color:var(--acc)}
+
+  /* 两列：左「画面 + 卡片」，右「要改的东西」。
+     设备状态那几个数字搬到了中台右栏（跟 Kindle 插件同一套自述机制），
+     页面里不再重复一遍。 */
+  .wrap{display:grid;grid-template-columns:minmax(320px,1fr) minmax(280px,.82fr);
+        gap:12px;padding:12px;align-items:start}
+  @media(max-width:820px){.wrap{grid-template-columns:1fr}}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px}
+  .h{font-size:11px;letter-spacing:.06em;text-transform:uppercase;color:var(--dim);
+     margin:0 0 8px;font-weight:600}
+
+  /* 设备回显：像素化放大，模拟真机观察 */
+  .screen-box{background:#0c1016;border-radius:8px;padding:10px;text-align:center}
+  .screen-box canvas{width:100%;max-width:480px;height:auto;image-rendering:pixelated;
+                  border:1px solid #2a3340;border-radius:4px;display:block;margin:0 auto;
+                  background:#0c1016}
+  .screen-meta{display:flex;justify-content:space-between;color:#8b98a8;font-size:11px;
+               margin-top:7px}
+  .live{display:inline-flex;align-items:center;gap:5px}
+  .live i{width:7px;height:7px;border-radius:50%;background:#4ade80;
+          box-shadow:0 0 6px #4ade80;animation:blink 1.6s infinite}
+  @keyframes blink{50%{opacity:.35}}
+
+  /* 卡片选择 */
+  .cards{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:12px}
+  .thumb{border:2px solid var(--line);border-radius:9px;padding:8px;cursor:pointer;
+         background:#fff;transition:.15s;text-align:center}
+  .thumb:hover{border-color:#b9c0c8}
+  .thumb.active{border-color:var(--acc);background:#f0faf8}
+  .thumb img{width:100%;image-rendering:pixelated;border-radius:4px;
+             border:1px solid #e3e5e9}
+  .thumb .nm{font-weight:600;margin-top:6px;font-size:12px}
+  .thumb .ds{color:var(--dim);font-size:10px;margin-top:2px;min-height:26px}
+
+  .kv{display:flex;justify-content:space-between;gap:10px;padding:5px 0;
+      border-bottom:1px dashed var(--line);font-size:12px}
+  .kv:last-child{border-bottom:0}
+  .kv span:first-child{color:var(--dim)}
+
+  table{width:100%;border-collapse:collapse;font-size:12px}
+  th,td{text-align:left;padding:5px 4px;border-bottom:1px solid var(--line)}
+  th{color:var(--dim);font-weight:600;font-size:11px}
+  td input{width:100%;font:inherit;padding:3px 5px;border:1px solid var(--line);
+           border-radius:5px}
+  td.up{color:var(--ok)} td.down{color:var(--err)}
+  .rowbtn{border:0;background:transparent;color:var(--dim);cursor:pointer;padding:0 4px}
+  .rowbtn:hover{color:var(--err)}
+  .addbtn{margin-top:8px;width:100%}
+  .note{color:var(--dim);font-size:11px;margin-top:8px;line-height:1.6}
+  details summary{cursor:pointer;font-size:11px;letter-spacing:.06em;text-transform:uppercase;
+                  color:var(--dim);font-weight:600;list-style:none;display:flex;align-items:center;gap:6px}
+  details summary::-webkit-details-marker{display:none}
+  details summary::before{content:'▸';font-size:10px;color:#9aa3ad;transition:.15s}
+  details[open] summary::before{content:'▾'}
+  details[open] summary{margin-bottom:8px}
+  code{background:#f0f1f3;padding:1px 4px;border-radius:4px}
+</style>
+</head>
+<body>
+<header>
+  <b>Divoom MiniToo</b>
+  <span class="badge">MiniToo 专用 · 160×128 · 蓝牙 SPP</span>
+  <span id="devBadge" class="badge off">设备检测中…</span>
+  <div class="sp"></div>
+  <span class="badge" id="ivBadge">间隔 3 s</span>
+  <button id="intervalDown" title="缩短推送间隔">−</button>
+  <button id="intervalUp" title="拉长推送间隔">+</button>
+  <button id="refreshBtn" title="立即重推一帧">↻ 刷新画面</button>
+</header>
+
+<div class="wrap">
+  <div>
+    <div class="card">
+      <p class="h">设备当前画面（每次推送同步）</p>
+      <div class="screen-box">
+        <canvas id="screen" width="160" height="128" alt="设备画面"></canvas>
+        <div class="screen-meta">
+          <span class="live"><i></i>实时回显</span>
+          <span id="pushMeta">—</span>
+        </div>
+      </div>
+      <div class="cards" id="cards"></div>
+    </div>
+  </div>
+
+  <div>
+    <div class="card" id="tokenPanel">
+      <details>
+        <summary>Token 价格 · 数据源</summary>
+        <div class="note" style="margin:0">中台「Token 价格追踪」最新快照 <code id="tokenDate">—</code><br>
+          显示每百万 token 的输入 / 输出价，自动轮播。更新快照后插件 30 分钟内自动重载。</div>
+      </details>
+    </div>
+
+    <div class="card" style="margin-top:12px" id="pricePanel">
+      <p class="h">价格牌内容（轮播）</p>
+      <table>
+        <thead><tr><th>名称</th><th>价格</th><th>涨跌%</th><th></th></tr></thead>
+        <tbody id="priceRows"></tbody>
+      </table>
+      <button class="addbtn" id="addPrice">+ 添加一行</button>
+      <div class="note">点「价格牌」卡片后生效；留空自动跳过。改动即时保存到插件数据目录。</div>
+    </div>
+
+    <div class="card" style="margin-top:12px" id="auctionPanel">
+      <details>
+        <summary>拍卖 · 口径与数据</summary>
+      <div class="note" style="margin:0 0 8px">
+        这张卡把各模型每百万 token 的单价摆上台面，像<strong>拍卖竞价</strong>一样轮流报价——
+        谁便宜、谁划算，扫一眼就清楚。
+      </div>
+      <div class="kv"><span>数据来源</span><span>中台「Token 价格追踪」快照</span></div>
+      <div class="kv"><span>快照文件</span><span id="auctionFile" style="font-size:10px">—</span></div>
+      <div class="kv"><span>模型数量</span><span id="auctionCount">—</span></div>
+      <div class="kv"><span>换算汇率</span><span id="auctionFx">—</span></div>
+      <div class="note" style="margin-top:8px">
+        <strong>所有模型统一轮播</strong>，不按币种分组：一轮把所有模型过一遍，再把价格<strong>统一换算</strong>成同一种货币过一遍——这一轮全人民币、下一轮全美元，不交叉。
+        数据每日自动更新，插件 30 分钟内重载。<br>
+        单价口径：每 1M tokens 的输入价 / 输出价，取自官方定价页。
+      </div>
+      </details>
+    </div>
+  </div>
+</div>
+
+<!-- 中台右栏的自述（宿主每 4 秒读一次）：关于 + 只读面板 -->
+<script type="application/json" id="moshan-rail">{}</script>
+
+<script>
+const $ = (id) => document.getElementById(id);
+let cur = '';
+
+function fmtTime(ts){
+  if(!ts) return '—';
+  const d = new Date(ts*1000);
+  return d.toLocaleTimeString('zh-CN',{hour12:false});
+}
+
+let cardsBuilt = false;
+let lastPricesSig = '';
+let lastCardsSig = '';
+
+// 缩略图 DOM 只在卡片清单变化时建一次，避免每轮 innerHTML 重建导致闪烁
+function buildCards(cards){
+  $('cards').innerHTML = cards.map(c => `
+    <div class="thumb" data-card="${c.id}" data-title="${c.name}">
+      <img src="/api/preview/${c.id}.png" alt="${c.name}">
+      <div class="nm">${c.name}</div>
+      <div class="ds">${c.desc}</div>
+    </div>`).join('');
+  document.querySelectorAll('.thumb').forEach(el => {
+    el.onclick = () => switchCard(el.dataset.card);
+  });
+}
+
+// 当前卡片的「显示中」只改文字和 class，不碰 img，图片不会重新加载
+function markActive(current, cards){
+  document.querySelectorAll('.thumb').forEach(el => {
+    const on = el.dataset.card === current;
+    el.classList.toggle('active', on);
+    const c = cards.find(x => x.id === el.dataset.card) || {};
+    el.querySelector('.nm').textContent = c.name + (on ? ' · 显示中' : '');
+  });
+}
+
+// 主画面：用 canvas 原子绘制，且只在设备真的推了新帧时才重画。
+// 这样中台页面不会因 <img src> 切换而闪一下，也不跟设备推送抢时钟。
+let lastDrawCount = -1;
+let drawing = false;
+async function updateScreen(pushCount){
+  if(drawing) return;
+  const pc = Number(pushCount || 0);
+  if(pc === lastDrawCount) return;   // 设备没推新帧 → 一个像素都不动
+  drawing = true;
+  try{
+    const resp = await fetch('/api/screen.png?t=' + Date.now(), {cache:'no-store'});
+    const blob = await resp.blob();
+    const bmp = await createImageBitmap(blob);
+    const cv = $('screen');
+    const ctx = cv.getContext('2d');
+    ctx.imageSmoothingEnabled = false;
+    ctx.clearRect(0, 0, cv.width, cv.height);
+    ctx.drawImage(bmp, 0, 0, cv.width, cv.height);
+    bmp.close();
+    lastDrawCount = pc;
+  }catch(e){
+    // 图片还没就绪时保留上一帧，不闪
+  }finally{
+    drawing = false;
+  }
+}
+
+async function load(){
+  const r = await fetch('/api/state');
+  const j = await r.json();
+  const st = j.state, dev = j.device;
+  window.__interval = st.interval;
+  window.__st = st;
+
+  // 设备状态（纯文字更新，安全）
+  $('devBadge').textContent = dev.connected ? '设备在线' : '设备离线';
+  $('devBadge').className = 'badge ' + (dev.connected ? 'on' : 'off');
+  $('ivBadge').textContent = '间隔 ' + st.interval + ' s';
+  $('pushMeta').textContent = dev.push_count + ' 帧 · ' + fmtTime(dev.last_push);
+  railJson(dev, st, j);
+  $('tokenDate').textContent = j.token_date || '—';
+  const tm = j.token_meta || {};
+  $('auctionFile').textContent = 'api_prices_' + (tm.date || '—') + '.csv';
+  $('auctionCount').textContent = tm.count
+    ? `${tm.count} 个（¥${tm.cny||0} / $${tm.usd||0}）` : '—';
+  $('auctionFx').textContent = tm.fx ? `1 USD ≈ ${tm.fx} CNY` : '—';
+
+  // 卡片缩略图
+  const cardsSig = j.cards.map(c => c.id + c.name + c.desc).join('|');
+  if(!cardsBuilt || cardsSig !== lastCardsSig){
+    buildCards(j.cards);
+    lastCardsSig = cardsSig;
+    cardsBuilt = true;
+  }
+  markActive(st.current, j.cards);
+  updateScreen(dev.push_count);
+
+  // 价格表：只在数据真的变了才重建，避免打断正在输入
+  const pricesSig = JSON.stringify(st.prices || []);
+  if(pricesSig !== lastPricesSig){
+    lastPricesSig = pricesSig;
+    const prices = st.prices || [];
+    $('priceRows').innerHTML = prices.map((p,i) => `
+      <tr data-i="${i}">
+        <td><input value="${String(p.name??'').replace(/"/g,'&quot;')}" data-k="name"></td>
+        <td><input value="${String(p.value??'').replace(/"/g,'&quot;')}" data-k="value"></td>
+        <td class="${(p.change||0)>0?'up':((p.change||0)<0?'down':'')}">
+          <input value="${p.change??0}" data-k="change"></td>
+        <td><button class="rowbtn" data-del="${i}" title="删除">✕</button></td>
+      </tr>`).join('');
+    document.querySelectorAll('#priceRows input').forEach(inp => {
+      inp.onchange = savePrices;
+    });
+    document.querySelectorAll('[data-del]').forEach(btn => {
+      btn.onclick = () => {
+        const arr = JSON.parse(JSON.stringify(prices));
+        arr.splice(Number(btn.dataset.del),1);
+        post('/api/prices',{prices:arr});
+      };
+    });
+  }
+
+  document.querySelector('#pricePanel').style.opacity =
+    st.current === 'price' ? '1' : '.72';
+  document.querySelector('#tokenPanel').style.opacity =
+    st.current === 'token' ? '1' : '.72';
+}
+
+/* ---------- 右栏自述 ----------
+   中台原生右栏读 <script id="moshan-rail">：一句「这个插件是干嘛的」+ 只读面板。
+   这里只放不用动手的东西；改价格、换卡片都还在这一页。 */
+function railJson(dev, st, j){
+  const tm = j.token_meta || {};
+  const rows = [
+    ['型号', dev.model || '—'],
+    ['连接', dev.connected ? '已连接（蓝牙 SPP）' : '未连接'],
+    ['MAC', dev.mac || '—'],
+    ['推送帧数', String(dev.push_count == null ? 0 : dev.push_count)],
+    ['最近推送', fmtTime(dev.last_push)],
+    ['刷新间隔', st.interval + ' 秒 / 帧'],
+    ['当前卡片', st.current || '—'],
+  ];
+  if(dev.last_error){
+    // 原始报错是整条 Python traceback，几十个字里只有「推送失败」有用
+    const e = String(dev.last_error).replace(/\s+/g, ' ');
+    rows.push(['最近错误', /returned non-zero/.test(e) ? '推送失败（设备无响应）'
+                                                    : (e.length > 28 ? e.slice(0, 26) + '…' : e)]);
+  }
+
+  const panels = [
+    { title: '设备与连接', rows: rows },
+    { title: '价格数据', rows: [
+      ['快照', tm.date || '—'],
+      ['模型数', tm.count ? String(tm.count) : '—'],
+      ['汇率', tm.fx ? ('1 USD ≈ ' + tm.fx + ' CNY') : '—'],
+      ['价格牌行数', String((st.prices || []).length)],
+    ]},
+  ];
+
+  const about = 'MiniToo 是一块 160×128 的蓝牙像素屏。卡片（系统监控 / 大时钟 / '
+    + '价格牌 / 拍卖）编好后由插件推上去，每 ' + st.interval + ' 秒一帧；'
+    + '中台这里同步回显设备当前画面。';
+
+  const el = $('moshan-rail');
+  if(el) el.textContent = JSON.stringify({ about: about, panels: panels });
+}
+
+async function post(path, body){
+  await fetch(path,{method:'POST',headers:{'content-type':'application/json'},
+                    body:JSON.stringify(body)});
+  setTimeout(load, 250);
+}
+async function switchCard(card){
+  await post('/api/switch',{card});
+}
+function savePrices(){
+  const rows = [...document.querySelectorAll('#priceRows tr')];
+  const prices = rows.map(tr => {
+    const o = {};
+    tr.querySelectorAll('input').forEach(inp => {
+      o[inp.dataset.k] = inp.dataset.k === 'change'
+        ? Number(inp.value) || 0 : inp.value;
+    });
+    return o;
+  });
+  post('/api/prices',{prices});
+}
+
+$('addPrice').onclick = () => {
+  const st = window.__st || {prices:[]};
+  const arr = [...(document.querySelectorAll('#priceRows tr').length
+    ? [...document.querySelectorAll('#priceRows tr')].map(tr => {
+        const o={}; tr.querySelectorAll('input').forEach(i=>{
+          o[i.dataset.k]= i.dataset.k==='change' ? Number(i.value)||0 : i.value;});
+        return o; }) : []),
+    {name:'NEW', value:'0', change:0}];
+  post('/api/prices',{prices:arr});
+};
+$('refreshBtn').onclick = () => post('/api/push',{});
+$('intervalUp').onclick = () => {
+  const v = Math.min(30, (window.__interval||3)+1);
+  post('/api/settings',{interval:v});
+};
+$('intervalDown').onclick = () => {
+  const v = Math.max(1, (window.__interval||3)-1);
+  post('/api/settings',{interval:v});
+};
+
+load();
+setInterval(load, 3000);
+</script>
+</body>
+</html>

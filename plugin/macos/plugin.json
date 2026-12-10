@@ -1,0 +1,39 @@
+{
+ "schema": "moshan.plugin/1",
+ "id": "divoom-minitoo",
+ "name": "Divoom MiniToo",
+ "version": "0.1.0",
+ "summary": "MiniToo 专用副屏：多卡片切换 + 实时画面回显",
+ "note": "仅适配 Divoom MiniToo（160x128 / 蓝牙 SPP）。卡片：系统监控 / 大时钟 / 价格牌。点卡片即推到设备，中台里同步显示设备当前画面。",
+ "category": "workbench",
+ "glyph": "ext",
+ "group": "other",
+ "kind": "service",
+ "entry": "run.command",
+ "port": 8788,
+ "dev": {},
+ "url": "http://127.0.0.1:8788/",
+ "ping": "/api/ping",
+ "data_env": "MOSHAN_DIVOOM_DIR",
+ "data_default": "~/Documents/Moshan/13-设备/Divoom MiniToo",
+ "open": "embed",
+ "nav": {
+  "show": true,
+  "group": "other",
+  "order": 45
+ },
+ "requires": {
+  "python": ">=3.9",
+  "third_party": ["psutil", "pillow"]
+ },
+ "store": {
+  "tags": ["Divoom", "MiniToo", "副屏", "像素屏", "蓝牙"]
+ },
+ "args": [],
+ "repo": "",
+ "platforms": ["darwin"],
+ "icon": "",
+ "update": {},
+ "installed_at": "2026-12-09T15:28:00+08:00",
+ "source": "path"
+}
