@@ -2,6 +2,9 @@
 
 把 Divoom MiniToo（160×128 蓝牙副屏）当 Windows 副屏用。
 
+> **前提：电脑要有蓝牙。** 这块屏只走蓝牙 Classic SPP，USB-C 口在官方固件里只供电、不传数据，
+> 所以第一次要先在系统里配对一次（详见[首次运行引导](#首次运行引导)）。
+
 > **在线下载页**：<https://blackinkvc.github.io/divoom-minitoo-windows/>
 > —— 卡片预览、上手步骤、常见问题、更新日志都在上面，下载按钮直接给最新版。
 
